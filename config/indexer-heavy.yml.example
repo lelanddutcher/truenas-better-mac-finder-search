@@ -1,0 +1,22 @@
+# fs2es-indexer config for the heavy indexer. Copy to ${FS_HOME}/config/indexer-heavy.yml.
+directories:
+  - "/mnt/bigpool/share-b"
+exclusions:
+  partial_paths:
+    - "/.zfs/"
+    - "/.recycle/"
+    - "/.DS_Store"
+    - "/._"
+    - "/.Spotlight-V100"
+    - "/.fseventsd"
+    - "/.Trashes"
+    - "/.TemporaryItems"
+elasticsearch:
+  url: "http://elasticsearch:9200"
+  index: "files-heavy"          # one index per indexer: each indexer deletes documents its own crawl did not see
+  bulk_size: 5000
+  index_mapping: "/etc/fs2es-indexer/es-index-mapping.json"
+  index_settings: "/etc/fs2es-indexer/es-index-settings.json"
+  index_file_dates: True
+wait_time: "24h"
+use_fanotify: True

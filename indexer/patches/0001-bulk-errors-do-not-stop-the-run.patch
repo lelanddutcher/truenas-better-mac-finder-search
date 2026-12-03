@@ -1,0 +1,30 @@
+diff --git a/lib/Fs2EsIndexer.py b/lib/Fs2EsIndexer.py
+index 91d9fc8..64b9def 100644
+--- a/lib/Fs2EsIndexer.py
++++ b/lib/Fs2EsIndexer.py
+@@ -121,6 +121,7 @@ class Fs2EsIndexer(object):
+ 
+         self.elasticsearch_document_ids = {}
+         self.duration_elasticsearch = 0
++        self.failed_documents = 0
+ 
+     @staticmethod
+     def format_count(count):
+@@ -163,7 +164,16 @@ class Fs2EsIndexer(object):
+ 
+         start_time = time.time()
+         try:
+-            elasticsearch.helpers.bulk(self.elasticsearch, documents, index=self.elasticsearch_index)
++            # finder-search patch: one bad document must not stop the whole run. Log it and go on.
++            ok, errors = elasticsearch.helpers.bulk(
++                self.elasticsearch, documents, index=self.elasticsearch_index,
++                raise_on_error=False, raise_on_exception=False
++            )
++            for error in errors[:20]:
++                self.logger.error('Document failed: %s' % json.dumps(error, default=str)[:1000])
++            if len(errors) > 0:
++                self.failed_documents += len(errors)
++                self.logger.error('%d document(s) failed in this batch, %d in total.' % (len(errors), self.failed_documents))
+         except Exception as err:
+             self.logger.info(
+                 'Failed to bulk import/delete documents into elasticsearch "%s": %s' % (self.elasticsearch_url, str(err))

@@ -1,0 +1,22 @@
+diff --git a/lib/Fs2EsIndexer.py b/lib/Fs2EsIndexer.py
+index 71d76b1..17c6d61 100644
+--- a/lib/Fs2EsIndexer.py
++++ b/lib/Fs2EsIndexer.py
+@@ -307,6 +307,17 @@ class Fs2EsIndexer(object):
+     def index_directories(self):
+         """ Imports the content of the directories and all of its subdirectories into the elasticsearch index """
+ 
++        # finder-search patch: a locked encrypted dataset (or an unmounted one) shows up as an empty
++        # directory. Crawling it would delete all of its documents. Skip the whole run instead.
++        for directory in self.directories:
++            try:
++                empty = len(os.listdir(directory)) == 0  # bind mounts are always mount points, so test content
++            except OSError:
++                empty = True
++            if empty:
++                self.logger.error('Directory "%s" is empty or unreadable (locked dataset?). Skipping this run; the index is kept.' % directory)
++                return
++
+         # Copy the document IDs to _old and create a new
+         elasticsearch_document_ids_old = self.elasticsearch_document_ids
+         self.elasticsearch_document_ids = {}

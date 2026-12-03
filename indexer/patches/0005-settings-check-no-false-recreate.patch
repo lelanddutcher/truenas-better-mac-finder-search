@@ -1,0 +1,32 @@
+diff --git a/lib/Fs2EsIndexer.py b/lib/Fs2EsIndexer.py
+index 791675d..1b09a86 100644
+--- a/lib/Fs2EsIndexer.py
++++ b/lib/Fs2EsIndexer.py
+@@ -829,6 +829,12 @@ class Fs2EsIndexer(object):
+ 
+         return changes
+ 
++    @staticmethod
++    def _normalise(value):
++        if isinstance(value, list):
++            return [Fs2EsIndexer._normalise(v) for v in value]
++        return str(value).lower()
++
+     def is_dict_complete(self, expected, actual, parent_keys: str):
+         """ Compares if all values in expected are present in actual """
+         for key, value in expected.items():
+@@ -840,8 +846,13 @@ class Fs2EsIndexer(object):
+                             'Expected value in %s%s to be a dict, but was %s!' % (parent_keys, key, type(actual_value))
+                         )
+                     self.is_dict_complete(value, actual_value, '%s[%s]' % (parent_keys, key))
++                    # finder-search patch: the nested keys were compared above; Elasticsearch adds its own
++                    # defaults to nested sections, so a whole-dict comparison would always differ.
++                    continue
+ 
+-                if value != actual_value:
++                # finder-search patch: Elasticsearch returns settings as strings ("0", "true"), so compare
++                # normalised values. A false mismatch here deletes and recreates the whole index.
++                if self._normalise(value) != self._normalise(actual_value):
+                     raise ValueError(
+                         'Expected value in %s[%s] to be "%s", but was "%s"!' % (parent_keys, key, value, actual_value)
+                     )

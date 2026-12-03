@@ -1,0 +1,46 @@
+{
+    "number_of_replicas": "0",
+    "analysis": {
+        "tokenizer": {
+            "fs2es-indexer-tokenizer": {
+                "type": "simple_pattern",
+                "pattern": "[a-zA-Z0-9]+"
+            }
+        },
+        "filter": {
+            "fs-name-parts": {
+                "type": "word_delimiter_graph",
+                "preserve_original": "true",
+                "split_on_case_change": "true",
+                "split_on_numerics": "false",
+                "catenate_words": "true",
+                "stem_english_possessive": "false"
+            }
+        },
+        "analyzer": {
+            "fs2es-indexer-analyzer": {
+                "tokenizer": "fs2es-indexer-tokenizer",
+                "filter": [
+                    "lowercase",
+                    "asciifolding"
+                ]
+            },
+            "fs-name-index": {
+                "tokenizer": "keyword",
+                "filter": [
+                    "fs-name-parts",
+                    "flatten_graph",
+                    "lowercase",
+                    "asciifolding"
+                ]
+            },
+            "fs-name-search": {
+                "tokenizer": "keyword",
+                "filter": [
+                    "lowercase",
+                    "asciifolding"
+                ]
+            }
+        }
+    }
+}

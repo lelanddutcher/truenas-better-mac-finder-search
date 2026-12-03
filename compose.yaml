@@ -1,0 +1,95 @@
+# finder-search: fast Mac Finder / Spotlight search on TrueNAS SMB shares, including encrypted datasets.
+# Deploy as a TrueNAS custom app (Apps > Discover Apps > Custom App > Install via YAML), or with docker compose.
+# Machine-specific values come from .env (see .env.example). Share paths: edit the volume lists below.
+# Every share path is mounted at its REAL NAS path, so the same index serves the test Samba and TrueNAS's own Samba.
+name: finder-search
+networks:
+  internal:
+    driver: bridge
+  lan:
+    driver: macvlan
+    driver_opts:
+      parent: ${LAN_PARENT}           # the NAS's LAN interface, e.g. eno1 or bond0
+    ipam:
+      config:
+        - subnet: ${LAN_SUBNET}
+          gateway: ${LAN_GATEWAY}
+services:
+  elasticsearch:
+    image: elasticsearch:9.4.10
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false   # Samba cannot authenticate to Elasticsearch; keep it off the LAN
+      - xpack.ml.enabled=false
+      - ES_JAVA_OPTS=-Xms${ES_HEAP:-4g} -Xmx${ES_HEAP:-4g}
+      - cluster.routing.allocation.disk.threshold_enabled=false
+    ports:
+      - "127.0.0.1:9200:9200"          # NAS loopback only: TrueNAS's own Samba reads it after cut-over
+    networks: [internal]
+    volumes:
+      - ${FS_HOME}/es:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9200/_cluster/health >/dev/null"]
+      interval: 10s
+      retries: 30
+    restart: unless-stopped
+
+  # Fast pools (SSD, small shares): full crawl at start, live updates (fanotify), rescan every few hours.
+  indexer-fast:
+    image: local/finder-search-indexer:es9
+    pull_policy: never
+    privileged: true                   # fanotify filesystem marks need CAP_SYS_ADMIN
+    command: ["daemon"]
+    depends_on:
+      elasticsearch: {condition: service_healthy}
+    networks: [internal]
+    volumes:
+      - ${FS_HOME}/config/indexer-fast.yml:/etc/fs2es-indexer/config.yml:ro
+      - ${FS_HOME}/config/es-index-settings.json:/etc/fs2es-indexer/es-index-settings.json:ro
+      - ${FS_HOME}/config/es-index-mapping.json:/etc/fs2es-indexer/es-index-mapping.json:ro
+      - /mnt/fastpool/share-a:/mnt/fastpool/share-a:ro            # EDIT: one line per share, same path both sides
+    restart: unless-stopped
+
+  # Heavy pools (HDD, millions of files, encrypted OK): first crawl only inside a time window (or when
+  # ${FS_HOME}/state-heavy/go exists), niced and CPU-capped; then live updates.
+  indexer-heavy:
+    image: local/finder-search-indexer:es9
+    pull_policy: never
+    privileged: true
+    entrypoint: ["/usr/local/bin/run-windowed.sh"]
+    environment:
+      - WINDOW_START_UTC=${CRAWL_WINDOW_START_UTC:-2}
+      - WINDOW_END_UTC=${CRAWL_WINDOW_END_UTC:-7}
+    cpus: 0.5
+    depends_on:
+      elasticsearch: {condition: service_healthy}
+    networks: [internal]
+    volumes:
+      - ${FS_HOME}/config/indexer-heavy.yml:/etc/fs2es-indexer/config.yml:ro
+      - ${FS_HOME}/config/es-index-settings.json:/etc/fs2es-indexer/es-index-settings.json:ro
+      - ${FS_HOME}/config/es-index-mapping.json:/etc/fs2es-indexer/es-index-mapping.json:ro
+      - ${FS_HOME}/state-heavy:/state
+      - /mnt/bigpool/share-b:/mnt/bigpool/share-b:ro              # EDIT
+    restart: unless-stopped
+
+  # Read-only test Samba on its own LAN address. Prove search works here before touching TrueNAS's Samba.
+  samba-test:
+    image: local/finder-search-samba:4.22
+    pull_policy: never
+    depends_on:
+      elasticsearch: {condition: service_healthy}
+    env_file: [${FS_HOME}/secrets/samba-test.env]   # SMB_USER=..., SMB_PASS=...
+    environment:
+      # name:path[:nfs4|:off]  nfs4 = dataset uses NFSv4 ACLs (tested as a uid-0 test account); off = search off
+      - SHARES=share-a:/mnt/fastpool/share-a share-b:/mnt/bigpool/share-b:nfs4
+      - ES_INDEX=files-*
+      - ES_MAX_RESULTS=1000
+      - SMB_UID=${TEST_SMB_UID:-}       # mirror a real NAS user's uid and groups so results are
+      - SMB_GIDS=${TEST_SMB_GIDS:-}     # permission-filtered exactly as for that user
+    networks:
+      internal: {}
+      lan: {ipv4_address: "${TEST_IP}"}
+    volumes:
+      - /mnt/fastpool/share-a:/mnt/fastpool/share-a:ro            # EDIT: same list as the indexers
+      - /mnt/bigpool/share-b:/mnt/bigpool/share-b:ro
+    restart: unless-stopped

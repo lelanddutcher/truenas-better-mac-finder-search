@@ -1,0 +1,25 @@
+diff --git a/lib/Fs2EsIndexer.py b/lib/Fs2EsIndexer.py
+index 76d25c4..71d76b1 100644
+--- a/lib/Fs2EsIndexer.py
++++ b/lib/Fs2EsIndexer.py
+@@ -33,6 +33,7 @@ class Fs2EsIndexer(object):
+ 
+         self.directories = config.get('directories', [])
+         self.dump_documents_on_error = config.get('dump_documents_on_error', False)
++        self.daemon_initial_index = config.get('daemon_initial_index', True)
+ 
+         self.daemon_wait_time = config.get('wait_time', '30m')
+         re_match = re.match(r'^(\d+)(\w)$', self.daemon_wait_time)
+@@ -558,7 +559,11 @@ class Fs2EsIndexer(object):
+ 
+         # Get all document IDs from ES and add new paths to it
+         self.elasticsearch_get_all_ids()
+-        self.index_directories()
++        # finder-search patch: skip the start-up crawl when a scheduled crawl just ran (heavy pools)
++        if self.daemon_initial_index:
++            self.index_directories()
++        else:
++            self.logger.info('Skipping the start-up crawl (daemon_initial_index: False).')
+ 
+         while True:
+             if changes_watcher_active:

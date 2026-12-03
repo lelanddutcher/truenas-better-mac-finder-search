@@ -1,0 +1,94 @@
+diff --git a/lib/ChangesWatcher/FanotifyChangesWatcher.py b/lib/ChangesWatcher/FanotifyChangesWatcher.py
+index d1b475c..7647377 100644
+--- a/lib/ChangesWatcher/FanotifyChangesWatcher.py
++++ b/lib/ChangesWatcher/FanotifyChangesWatcher.py
+@@ -64,21 +64,21 @@ class FanotifyChangesWatcher(ChangesWatcher):
+             self.poller.poll(poll_timeout * 1000)
+             for event in self.fanotify_client.get_events():
+                 if fan.FAN_CREATE & event.ev_types:
+-                    changes += self.indexer.import_path_into_elasticsearch(event.path[0].decode('utf-8'))
++                    changes += self.indexer.import_path_into_elasticsearch(event.path[0].decode('utf-8', 'surrogateescape'))
+                 elif fan.FAN_DELETE & event.ev_types or fan.FAN_DELETE_SELF & event.ev_types:
+-                    changes += self.indexer.delete_path_from_elasticsearch(event.path[0].decode('utf-8'))
++                    changes += self.indexer.delete_path_from_elasticsearch(event.path[0].decode('utf-8', 'surrogateescape'))
+                 elif fan.FAN_RENAME & event.ev_types:
+                     changes += self.indexer.rename_path_in_elasticsearch(
+-                        event.path[0].decode('utf-8'),
+-                        event.path[1].decode('utf-8'),
++                        event.path[0].decode('utf-8', 'surrogateescape'),
++                        event.path[1].decode('utf-8', 'surrogateescape'),
+                     )
+                 elif fan.FAN_CLOSE_WRITE & event.ev_types or fan.FAN_CLOSE_NOWRITE & event.ev_types:
+                     # Delete this file on close (when writing to it is done).
+-                    self.indexer.handle_auto_deletion(event.path[0].decode('utf-8'))
++                    self.indexer.handle_auto_deletion(event.path[0].decode('utf-8', 'surrogateescape'))
+ 
+                 if (fan.FAN_CLOSE_WRITE | fan.FAN_CLOSE_NOWRITE | FAN_ATTRIB) & event.ev_types:
+                     # Events can be merged (e.g. FAN_CREATE | FAN_ATTRIB), so this is no elif
+-                    self.indexer.handle_auto_xattr_removal(event.path[0].decode('utf-8'))
++                    self.indexer.handle_auto_xattr_removal(event.path[0].decode('utf-8', 'surrogateescape'))
+ 
+ 
+         return changes
+diff --git a/lib/Fs2EsIndexer.py b/lib/Fs2EsIndexer.py
+index 64b9def..76d25c4 100644
+--- a/lib/Fs2EsIndexer.py
++++ b/lib/Fs2EsIndexer.py
+@@ -122,6 +122,7 @@ class Fs2EsIndexer(object):
+         self.elasticsearch_document_ids = {}
+         self.duration_elasticsearch = 0
+         self.failed_documents = 0
++        self.invalid_names = 0
+ 
+     @staticmethod
+     def format_count(count):
+@@ -130,15 +131,21 @@ class Fs2EsIndexer(object):
+     def elasticsearch_map_path_to_document(self, path: str, filename: str) -> typing.Union[dict, None]:
+         """ Maps a file or directory path to an elasticsearch document """
+ 
++        # finder-search patch: names that are not valid UTF-8 get U+FFFD instead of failing the document
++        safe_path = path.encode('utf-8', 'surrogateescape').decode('utf-8', 'replace')
++        safe_filename = filename.encode('utf-8', 'surrogateescape').decode('utf-8', 'replace')
++        if safe_path != path:
++            self.invalid_names += 1
++
+         data = {
+             "_op_type": "index",
+             "_id": self.elasticsearch_map_path_to_id(path),
+             "_source": {
+                 "path": {
+-                    "real": path
++                    "real": safe_path
+                 },
+                 "file": {
+-                    "filename": filename
++                    "filename": safe_filename
+                 }
+             }
+         }
+@@ -155,7 +162,7 @@ class Fs2EsIndexer(object):
+     @staticmethod
+     def elasticsearch_map_path_to_id(path: str):
+         """ Maps the path to a unique elasticsearch document ID """
+-        return hashlib.sha256(path.encode('utf-8', 'surrogatepass')).hexdigest()
++        return hashlib.sha256(path.encode('utf-8', 'surrogateescape')).hexdigest()
+ 
+     def elasticsearch_bulk_action(self, documents):
+         """ Imports documents into elasticsearch or deletes documents from there """
+@@ -169,7 +176,7 @@ class Fs2EsIndexer(object):
+                 self.elasticsearch, documents, index=self.elasticsearch_index,
+                 raise_on_error=False, raise_on_exception=False
+             )
+-            for error in errors[:20]:
++            for error in errors[:max(0, 20 - self.failed_documents)]:
+                 self.logger.error('Document failed: %s' % json.dumps(error, default=str)[:1000])
+             if len(errors) > 0:
+                 self.failed_documents += len(errors)
+@@ -421,6 +428,7 @@ class Fs2EsIndexer(object):
+                 end_index += self.elasticsearch_bulk_size
+ 
+         self.logger.info('Total paths crawled: %s' % self.format_count(paths_total))
++        self.logger.info('Names not valid UTF-8 (indexed with U+FFFD): %s; failed documents: %s' % (self.format_count(self.invalid_names), self.format_count(self.failed_documents)))
+         self.logger.info('New paths indexed: %s' % self.format_count(documents_indexed))
+         self.logger.info('Old paths deleted: %s' % self.format_count(old_document_count))
+         self.logger.info('Indexing run done after %.2f minutes.' % (max(0, time.time() - start_time) / 60))

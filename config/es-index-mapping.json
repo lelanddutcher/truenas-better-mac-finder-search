@@ -1,0 +1,27 @@
+{
+    "mappings": {
+        "properties": {
+            "path": {
+                "properties": {
+                    "real": {"type": "keyword", "store": true, "fields": {"fulltext": {"type": "text"}}}
+                }
+            },
+            "file": {
+                "properties": {
+                    "filename": {
+                        "type": "text",
+                        "store": true,
+                        "analyzer": "fs-name-index",
+                        "search_analyzer": "fs-name-search",
+                        "fields": {
+                            "fulltext": {"type": "text"},
+                            "words": {"type": "text", "analyzer": "fs2es-indexer-analyzer"}
+                        }
+                    },
+                    "created": {"type": "date", "format": "strict_date_optional_time||epoch_second"},
+                    "last_modified": {"type": "date", "format": "strict_date_optional_time||epoch_second"}
+                }
+            }
+        }
+    }
+}

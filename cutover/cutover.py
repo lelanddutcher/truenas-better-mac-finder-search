@@ -124,7 +124,7 @@ def apply():
     t = time.time()
     new = (strip_ours(cfg['smb_options']) + '\n' + '\n'.join(GLOBAL_LINES)).strip()
     print('global: applying (SMB restart) at', time.strftime('%H:%M:%SZ', time.gmtime()), flush=True)
-    midclt('smb.update', json.dumps({'smb_options': new}), job=True)
+    midclt('smb.update', json.dumps({'smb_options': new}))
     print(f'global: applied in {time.time() - t:.1f}s at', time.strftime('%H:%M:%SZ', time.gmtime()))
     return verify()
 
@@ -154,7 +154,7 @@ def rollback():
         midclt('sharing.smb.update', str(s['id']), json.dumps({'purpose': s['purpose'], 'options': s['options']}))
         print(f'share {n}: restored to {s["purpose"]}')
     print('global: restoring (SMB restart) at', time.strftime('%H:%M:%SZ', time.gmtime()), flush=True)
-    midclt('smb.update', json.dumps({'smb_options': b['smb_options']}), job=True)
+    midclt('smb.update', json.dumps({'smb_options': b['smb_options']}))
     print('rolled back at', time.strftime('%H:%M:%SZ', time.gmtime()))
 
 

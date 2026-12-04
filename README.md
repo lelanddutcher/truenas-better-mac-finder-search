@@ -6,6 +6,11 @@ account.
 On a share with 1.37 million files, finding one file by name took **0.54 seconds** with this index.
 Finder's normal method, a walk over every folder, would take **about 18 minutes**.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/speed_dark.png">
+  <img alt="Find one file on a 1.37 million-file share: about 18 minutes with a full brute-force walk, 0.54 seconds with the index" src="docs/images/speed_light.png" width="800">
+</picture>
+
 ## The problem
 
 A Mac can search an SMB share in two ways:
@@ -19,6 +24,11 @@ TrueNAS ships Samba with the Spotlight service compiled in, but switched off. Tr
 TrueSearch. TrueSearch skips encrypted datasets and needs a TrueNAS Connect account or an Enterprise licence.
 Most home-lab and studio NAS users keep most of their data in encrypted datasets.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/comparison_dark.png">
+  <img alt="Comparison of brute force, TrueSearch and this project" src="docs/images/comparison_light.png" width="800">
+</picture>
+
 | | Brute force (stock) | TrueSearch (TrueNAS 27) | This project |
 |---|---|---|---|
 | Encrypted datasets | yes, slowly | no, skipped | yes |
@@ -28,6 +38,11 @@ Most home-lab and studio NAS users keep most of their data in encrypted datasets
 | New files findable after | always current (slow) | not tested | 1–5 s |
 
 ## How it works
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture_dark.png">
+  <img alt="Mac to Samba Spotlight service to Elasticsearch index, filled by an indexer reading ZFS datasets; a read-only test Samba for checking before switching" src="docs/images/architecture_light.png" width="800">
+</picture>
 
 ```
 Mac (Finder / Spotlight)
@@ -75,6 +90,11 @@ NAS. This project fixes the following:
 ## Results
 
 Measured on a TrueNAS 25.10 system with five shares: 300 random files per share, searched through Samba.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/results_dark.png">
+  <img alt="Test results: exact-name recall 100%, word-prefix recall 99.3-100%, coverage 100% SSD and 99.99% HDD, freshness 1-5 s" src="docs/images/results_light.png" width="800">
+</picture>
 
 | Share | Files | Encrypted | Exact-name recall | Word-prefix recall |
 |---|---|---|---|---|

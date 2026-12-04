@@ -24,8 +24,8 @@ Most home-lab and studio NAS users keep most of their data in encrypted datasets
 | Encrypted datasets | yes, slowly | no, skipped | yes |
 | Needs a cloud account or licence | no | yes | no |
 | TrueNAS version | any | 27 and later | tested on 25.10 |
-| Find one file in 1.37 M files | ~18 min | not measured here | 0.54 s |
-| New files findable after | immediately (slow) | yes | 3–5 s |
+| Find one file in 1.37 M files | ~18 min (full walk) | not measured here | 0.54 s |
+| New files findable after | always current (slow) | not tested | 1–5 s |
 
 ## How it works
 
@@ -86,7 +86,8 @@ Measured on a TrueNAS 25.10 system with five shares: 300 random files per share,
 
 - **Index coverage:** 100% on the SSD shares and 99.99% on the HDD shares. The differences were files that
   changed while the check ran.
-- **Freshness:** a new file is findable in 3.4 s, a renamed file in 4.4 s, and a deleted file is gone in 1.1 s.
+- **Freshness** (one probe per run, two runs): a new file is findable in 3.3–3.4 s, a renamed file in 4.4–4.6 s,
+  and a deleted file is gone in 1.1 s.
 - **First index:** 1.43 million paths on HDD pools took 29 minutes, with the crawler limited to half a core.
 - **Mac:** an exact name returns in 0.5–0.9 s. The first page of a broad search arrives in about 1.5 s.
   A full 1,000-result answer takes about 8 s, because Samba sends results in pages of 50.

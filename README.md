@@ -83,6 +83,18 @@ NAS. This project fixes the following:
      whole index.
   5. The settings check no longer compares `"true"` with `True`. Upstream, that false mismatch deletes and
      rebuilds the index on every start.
+- **Ranking.** Elasticsearch scores every "starts with" match the same, so with thousands of matches (a search
+  for `HYPERLAPSE` matched 29,000 entries) the first page was arbitrary and the folders you wanted were missing.
+  Each entry now records whether it is a folder, its name length and its folder depth, and the index is stored
+  sorted by them. Equal matches come back folders first, short names first, shallow paths first. On a test
+  share the exact-name folder moved to the top for every term tried (`clip*`: folders in the first 50 went from
+  2 to 50).
+- **Finder filters.** Each entry also gets a size and a file type from its extension (camera raw and pro video
+  formats included). Samba's built-in "Kind" table lacks most kinds Finder sends (`public.movie`,
+  `public.image`, `public.folder`, `com.adobe.pdf`, ...) and an unknown kind fails the whole query;
+  `tools/make_kind_mappings.py` writes an extended table.
+- **Names.** Emoji count as word breaks, numbers split from letters (`pro` finds `iPhone15Pro`), and a "chunks"
+  sub-field keeps whole words such as `YourFavBull488` searchable from the Finder search bar.
 - **One index per indexer** (`files-fast`, `files-heavy`). Samba reads `files-*`. Two indexers cannot share
   one index, because each deletes documents its own crawl did not see.
 - **A test suite** that proves it works before you switch it on. It also measures your tuning.
@@ -190,12 +202,28 @@ python3 cutover/cutover.py rollback  # restores the backup (one more SMB restart
 
 On the Mac, Finder searches a share only when the search scope is the share's name, not "This Mac".
 
-## Known gaps
+## What Finder can search
 
-- An emoji directly next to a word (`Bundle🎁Bouncing`) hides that word from prefix search.
-- Mixed capital-and-digit chunks are not one searchable word: `pro` does not find `iPhone15Pro`, and
-  `YourFavBull488` cannot be typed whole.
-- Names and dates only, no file contents.
+Tested with the Mac's own Spotlight against Samba 4.22:
+
+| Finder search | Works |
+|---|---|
+| Typing a name or part of a word in the search bar | yes |
+| "Name matches" an exact name | yes |
+| Kind (Movie, Image, Folder, PDF, Audio, ...) | yes, with the extended kind table |
+| Size greater / less than | yes |
+| Date ("modified since ...") | **no**: the Mac sends `>=`, and Samba's query parser only knows `>`, `<`, `=` and `InRange`. Needs a Samba fix. |
+| File contents | no: names, paths, types, sizes and dates only |
+
+Finder searches the share only when the search scope is the share's name, not "This Mac". Samba answers one
+search at a time per connection, 50 results per round trip, and checks the searching user's permission on each
+result, so lower `elasticsearch:max results` (250 here) keeps answers quick.
+
+## Changing the index layout
+
+Build the new layout into a new index (`fsidx-...-v2`), check it, then point the name Samba reads at it with one
+atomic Elasticsearch alias action (remove the old index, add the alias). Searches never see an empty index.
+`tests/rank_check.py OLD NEW /share/path term...` compares the first page of both.
 
 ## Licence
 

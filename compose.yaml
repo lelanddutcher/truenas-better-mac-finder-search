@@ -83,13 +83,16 @@ services:
       # name:path[:nfs4|:off]  nfs4 = dataset uses NFSv4 ACLs (tested as a uid-0 test account); off = search off
       - SHARES=share-a:/mnt/fastpool/share-a share-b:/mnt/bigpool/share-b:nfs4
       - ES_INDEX=files-*
-      - ES_MAX_RESULTS=1000
+      - ES_MAX_RESULTS=250
+      - ES_DEFAULT_FIELDS="file.filename", "file.filename.fulltext", "file.filename.chunks"
+      - ES_MAPPINGS=/etc/samba/fs-mappings.json   # tools/make_kind_mappings.py
       - SMB_UID=${TEST_SMB_UID:-}       # mirror a real NAS user's uid and groups so results are
       - SMB_GIDS=${TEST_SMB_GIDS:-}     # permission-filtered exactly as for that user
     networks:
       internal: {}
       lan: {ipv4_address: "${TEST_IP}"}
     volumes:
+      - ${FS_HOME}/config/elasticsearch_mappings.json:/etc/samba/fs-mappings.json:ro
       - /mnt/fastpool/share-a:/mnt/fastpool/share-a:ro            # EDIT: same list as the indexers
       - /mnt/bigpool/share-b:/mnt/bigpool/share-b:ro
     restart: unless-stopped

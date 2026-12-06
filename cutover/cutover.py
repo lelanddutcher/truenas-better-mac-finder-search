@@ -19,7 +19,9 @@ import copy, json, os, subprocess, sys, time
 SHARES = os.environ.get('SHARES', '').split()
 STATE = os.environ.get('FS_STATE_DIR', os.path.join(os.environ.get('FS_HOME', '/mnt/POOL/Apps/finder-search'), 'cutover'))
 INDEX = os.environ.get('FS_ES_INDEX', 'files-*')
-MAX_RESULTS = os.environ.get('FS_MAX_RESULTS', '1000')
+MAX_RESULTS = os.environ.get('FS_MAX_RESULTS', '250')
+# extended Finder kind table (tools/make_kind_mappings.py)
+MAPPINGS = os.environ.get('FS_MAPPINGS', os.path.join(os.environ.get('FS_HOME', '/mnt/POOL/Apps/finder-search'), 'config/elasticsearch_mappings.json'))
 GLOBAL_LINES = [
     '# finder-search begin',
     'rpc_server:mdssvc = embedded',
@@ -30,7 +32,8 @@ GLOBAL_LINES = [
     f'elasticsearch:max results = {MAX_RESULTS}',
     'elasticsearch:ignore unknown attribute = yes',
     'elasticsearch:ignore unknown type = yes',
-    'elasticsearch:default_fields = "file.filename", "file.filename.fulltext"',
+    'elasticsearch:default_fields = "file.filename", "file.filename.fulltext", "file.filename.chunks"',
+    f'elasticsearch:mappings = {MAPPINGS}',
     '# finder-search end',
 ]
 BACKUP = os.path.join(STATE, 'backup.json')
@@ -94,6 +97,9 @@ def plan():
     print('global smb_options after apply:\n  ' + (strip_ours(cfg['smb_options']) + '\n' + '\n'.join(GLOBAL_LINES)).strip().replace('\n', '\n  '))
     for n in SHARES:
         s = byname[n]
+        if s['purpose'] == 'LEGACY_SHARE' and 'spotlight = yes' in s['options'].get('auxsmbconf', ''):
+            print(f'share {n}: already set')
+            continue
         print(f"share {n}: {s['purpose']} -> LEGACY_SHARE, extra settings: {legacy_options(s)['auxsmbconf']!r}")
     others = sorted(set(byname) - set(SHARES))
     print('unchanged (search stays off):', ', '.join(others))

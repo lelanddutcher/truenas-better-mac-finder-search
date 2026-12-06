@@ -3,7 +3,8 @@
         "properties": {
             "path": {
                 "properties": {
-                    "real": {"type": "keyword", "store": true, "fields": {"fulltext": {"type": "text"}}}
+                    "real": {"type": "keyword", "store": true, "fields": {"fulltext": {"type": "text"}}},
+                    "depth": {"type": "integer"}
                 }
             },
             "file": {
@@ -15,9 +16,14 @@
                         "search_analyzer": "fs-name-search",
                         "fields": {
                             "fulltext": {"type": "text"},
-                            "words": {"type": "text", "analyzer": "fs2es-indexer-analyzer"}
+                            "words": {"type": "text", "analyzer": "fs2es-indexer-analyzer"},
+                            "chunks": {"type": "text", "analyzer": "fs-chunks"}
                         }
                     },
+                    "is_dir": {"type": "boolean"},
+                    "name_len": {"type": "integer"},
+                    "content_type": {"type": "keyword"},
+                    "filesize": {"type": "long"},
                     "created": {"type": "date", "format": "strict_date_optional_time||epoch_second"},
                     "last_modified": {"type": "date", "format": "strict_date_optional_time||epoch_second"}
                 }

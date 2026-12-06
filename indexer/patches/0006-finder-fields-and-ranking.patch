@@ -1,0 +1,73 @@
+diff --git a/lib/Fs2EsIndexer.py b/lib/Fs2EsIndexer.py
+index 1b09a86..d02f394 100644
+--- a/lib/Fs2EsIndexer.py
++++ b/lib/Fs2EsIndexer.py
+@@ -9,7 +9,9 @@ import hashlib
+ import itertools
+ import json
+ import logging
++import mimetypes
+ import os
++import stat
+ import re
+ import time
+ import typing
+@@ -23,6 +25,28 @@ except:
+     pass
+ 
+ 
++# finder-search patch: extension -> MIME type for Finder's "Kind" filter (Samba maps kinds to MIME patterns, e.g.
++# movies -> video/*, images -> image/*). Python's table lacks most camera and pro formats.
++_EXTRA_TYPES = {
++    'mov': 'video/quicktime', 'mp4': 'video/mp4', 'm4v': 'video/mp4', 'mkv': 'video/x-matroska', 'mxf': 'video/mxf',
++    'mts': 'video/mp2t', 'm2ts': 'video/mp2t', 'braw': 'video/x-braw', 'r3d': 'video/x-r3d', 'insv': 'video/mp4',
++    'lrv': 'video/mp4', 'avi': 'video/x-msvideo', 'webm': 'video/webm', 'crm': 'video/x-canon-crm', 'dat': 'application/octet-stream',
++    'dng': 'image/x-adobe-dng', 'cr2': 'image/x-canon-cr2', 'cr3': 'image/x-canon-cr3', 'arw': 'image/x-sony-arw',
++    'nef': 'image/x-nikon-nef', 'raf': 'image/x-fuji-raf', 'orf': 'image/x-olympus-orf', 'rw2': 'image/x-panasonic-rw2',
++    'heic': 'image/heic', 'heif': 'image/heif', 'webp': 'image/webp', 'psd': 'image/vnd.adobe.photoshop',
++    'wav': 'audio/wav', 'aif': 'audio/aiff', 'aiff': 'audio/aiff', 'flac': 'audio/flac', 'm4a': 'audio/mp4',
++    'mp3': 'audio/mpeg', 'aac': 'audio/x-aac', 'md': 'text/markdown', 'xmp': 'application/rdf+xml',
++}
++
++
++def content_type_for(name: str) -> str:
++    ext = name.rsplit('.', 1)[-1].lower() if '.' in name else ''
++    if ext in _EXTRA_TYPES:
++        return _EXTRA_TYPES[ext]
++    guessed, _ = mimetypes.guess_type(name, strict=False)
++    return guessed or 'application/octet-stream'
++
++
+ class Fs2EsIndexer(object):
+     """ Indexes filenames and directory names into an ElasticSearch index ready for spotlight search via Samba 4 """
+ 
+@@ -151,12 +175,24 @@ class Fs2EsIndexer(object):
+             }
+         }
+ 
++        # finder-search patch: one lstat gives what Finder filters and ranks on: folder or file, size, dates,
++        # a file type from the extension (Finder "Kind"), name length and folder depth (used to sort the index so
++        # equal-score matches come back folders first, short names first, shallow paths first).
++        try:
++            st = os.lstat(path)
++        except FileNotFoundError:
++            return None
++        is_dir = stat.S_ISDIR(st.st_mode)
++        f = data['_source']['file']
++        f['is_dir'] = is_dir
++        f['name_len'] = len(safe_filename)
++        f['content_type'] = 'text/directory' if is_dir else content_type_for(safe_filename)
++        if not is_dir:
++            f['filesize'] = st.st_size
++        data['_source']['path']['depth'] = safe_path.count('/')
+         if self.index_file_dates:
+-            try:
+-                data['_source']['file']['created'] = os.path.getctime(path)
+-                data['_source']['file']['last_modified'] = os.path.getmtime(path)
+-            except FileNotFoundError:
+-                return None
++            f['created'] = st.st_ctime
++            f['last_modified'] = st.st_mtime
+ 
+         return data
+ 

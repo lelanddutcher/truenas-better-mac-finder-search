@@ -7,6 +7,7 @@ ES_HOST="${ES_HOST:-elasticsearch}"; ES_PORT="${ES_PORT:-9200}"; ES_INDEX="${ES_
 ES_MAX_RESULTS="${ES_MAX_RESULTS:-100}"
 ES_DEFAULT_FIELDS="${ES_DEFAULT_FIELDS:-\"file.filename\", \"file.filename.fulltext\"}"
 LOG_LEVEL="${LOG_LEVEL:-1}"
+MAPLINE=""; [ -n "${ES_MAPPINGS:-}" ] && MAPLINE="  elasticsearch:mappings = ${ES_MAPPINGS}"
 {
 cat <<CONF
 [global]
@@ -31,6 +32,7 @@ cat <<CONF
   elasticsearch:ignore unknown attribute = yes
   elasticsearch:ignore unknown type = yes
   elasticsearch:default_fields = ${ES_DEFAULT_FIELDS}
+${MAPLINE}
 CONF
 for s in $SHARES; do
   # name:path or name:path:nfs4. Debian Samba cannot read TrueNAS NFSv4 ACLs, so on nfs4 shares the test user is

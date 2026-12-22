@@ -169,8 +169,8 @@ After a TrueNAS update, run `doctor`. Coming from 0.1: tags, contents and creati
 
 ## Development
 
-`tests/cutover_test.py` runs anywhere. `tests/live_updates_test.py` needs Linux, root and Docker; with `--samba-image` it
-also asks a real Samba the questions Finder asks. Both run on every push. `setup --build` builds the image locally.
+`tests/setup_test.py` and `tests/cutover_test.py` run anywhere. `tests/live_updates_test.py` needs Linux, root and Docker; with `--samba-image` it
+also asks a real Samba the questions Finder asks. All of them run on every push. `setup --build` builds the image locally.
 
 Reports from other systems are very welcome: open an issue with your TrueNAS version and the output of `doctor`.
 

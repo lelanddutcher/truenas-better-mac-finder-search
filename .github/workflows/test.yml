@@ -13,6 +13,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: python3 -m py_compile finder-search tests/*.py tools/*.py
       - run: python3 tests/cutover_test.py
+      - run: python3 tests/setup_test.py
   live-updates:   # real files, real fanotify events, real Elasticsearch
     runs-on: ubuntu-latest
     timeout-minutes: 15

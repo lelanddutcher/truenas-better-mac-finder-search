@@ -90,8 +90,19 @@ def index_name(s, speed):
     return s.get('index_names', {}).get(speed, f'files-{speed}')
 
 
+def existing_home(a):
+    """The installation that --home or an earlier setup points to"""
+    if a.home:
+        return a.home.rstrip('/')
+    if getattr(a, 'app', None) in (None, 'finder-search') and os.path.exists(POINTER):
+        home = open(POINTER).read().strip()
+        if os.path.exists(f'{home}/settings.json'):
+            return home
+    return None
+
+
 def home_dir(a):
-    home = a.home or (open(POINTER).read().strip() if os.path.exists(POINTER) else None)
+    home = existing_home(a)
     if not home:
         die('no installation found. Run setup with --home /mnt/POOL/some/folder')
     return home.rstrip('/')
@@ -201,8 +212,13 @@ def deploy(s):
         os.makedirs(d, exist_ok=True)
     os.chown(index_dir, 1000, 0)
     os.chmod(index_dir, 0o700)                 # the index holds every file name, also from encrypted datasets
+    kinds = f'{home}/config/elasticsearch_mappings.json'
+    old_kinds = open(kinds).read() if os.path.exists(kinds) else None
     for f in CONFIG_FILES:
         shutil.copyfile(f'{HERE}/config/{f}', f'{home}/config/{f}')
+    if s.get('enabled') and old_kinds != open(kinds).read():
+        # Samba's search workers read this table once; Samba starts new ones by itself. No SMB restart.
+        subprocess.run(['pkill', '-x', 'rpcd_mdssvc'])
     changed = False
     for speed, paths in groups(s).items():
         path = f'{home}/config/indexer-{speed}.json'
@@ -258,6 +274,7 @@ def ask(question, default):
 
 
 def setup(a):
+    a.home = existing_home(a) or a.home
     m = cutover({'home': a.home or '/nonexistent', 'shares': {}})
     m.check_version()
     if 'HAVE_SPOTLIGHT_BACKEND_ES' not in subprocess.run(['smbd', '-b'], capture_output=True, text=True).stdout:
@@ -294,6 +311,10 @@ def setup(a):
         if not a.yes and ask('Go on anyway? yes/no', 'no') != 'yes':
             die('stopped. Add --encrypted-index POOL, or pass --yes to go on.')
     global ES
+    if not old and app_named(a.app or 'finder-search'):
+        die(f"the app is installed already, but {home} holds no settings. Pass --home with its folder.")
+    if old:
+        print(f'updating the installation in {home}')
     s = {**old, 'version': VERSION, 'home': home, 'app': a.app or old.get('app', 'finder-search'), 'port': a.port or old.get('port', 9200), 'memory': a.memory or old.get('memory', '2g'),
          'image': a.image or f'{IMAGE}:{VERSION}', 'quiet_hours_utc': a.quiet_hours_utc or old.get('quiet_hours_utc'),
          'exclude': old.get('exclude', []), 'enabled': old.get('enabled', False),

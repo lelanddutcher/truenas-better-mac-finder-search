@@ -111,6 +111,10 @@
     "kMDItemResolutionWidthDPI": {
       "type": "num",
       "attribute": "meta.raw.X Resolution"
+    },
+    "kMDItemUserTags": {
+      "type": "str",
+      "attribute": "file.tags"
     }
   },
   "mime_mappings": {

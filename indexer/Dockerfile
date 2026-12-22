@@ -7,8 +7,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends git gcc libc6-d
  && git clone https://github.com/Ellerhold/fs2es-indexer.git /opt/fs2es-indexer \
  && git -C /opt/fs2es-indexer checkout "$FS2ES_COMMIT" \
  && cd /opt/fs2es-indexer && for p in /tmp/patches/*.patch; do git apply "$p"; done \
- && pip install --no-cache-dir "$ES_CLIENT" PyYAML pyfanotify==0.3.0 \
+ && pip install --no-cache-dir "$ES_CLIENT" PyYAML pyfanotify==0.3.0 'pypdf>=6,<7' \
  && apt-get purge -y gcc libc6-dev git && apt-get autoremove -y && rm -rf /var/lib/apt/lists/* /opt/fs2es-indexer/.git
+COPY gateway.py /opt/gateway.py
 COPY VERSION /opt/fs2es-indexer/FINDER_SEARCH_VERSION
 LABEL org.opencontainers.image.source="https://github.com/lelanddutcher/truenas-better-mac-finder-search"
 LABEL org.opencontainers.image.licenses="GPL-3.0"

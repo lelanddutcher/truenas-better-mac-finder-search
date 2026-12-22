@@ -242,7 +242,13 @@ def setup(a):
          'image': a.image or f'{IMAGE}:{VERSION}', 'quiet_hours_utc': a.quiet_hours_utc or old.get('quiet_hours_utc'),
          'exclude': old.get('exclude', []), 'enabled': old.get('enabled', False),
          'shares': {n: {'path': usable[n]['path'], 'speed': usable[n]['speed']} for n in names}}
-    if a.build:
+    build = a.build or s['image'].startswith('local/')
+    if not build and not a.dry_run:
+        print('downloading the indexer image ...', flush=True)
+        if subprocess.run(['docker', 'pull', '-q', s['image']], capture_output=True).returncode:
+            print('download failed; building it here instead (about 2 minutes)')
+            build = True
+    if build and not a.dry_run:
         s['image'] = f'local/finder-search-indexer:{VERSION}'
         print('building the indexer image ...', flush=True)
         if subprocess.run(['docker', 'build', '-q', '-t', s['image'], f'{HERE}/indexer']).returncode:

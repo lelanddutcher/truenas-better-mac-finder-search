@@ -94,7 +94,8 @@ plan](https://www.truenas.com/docs/scale/27/shares/smb/addmanagesmbshares/).
 | File contents, Finder tags | no |
 
 - Finder gets at most 250 results. Folders come first, then short names, then shallow paths.
-- After the app or the NAS restarts, the first search from a connected Mac can come back empty. Search again.
+- After the app restarts, the first search on each connected share comes back empty: Samba notices the closed connection
+  only then. Wait a few seconds and search again.
 
 ## How it works
 

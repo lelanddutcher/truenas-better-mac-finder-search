@@ -1,0 +1,538 @@
+diff --git a/lib/ChangesWatcher/FanotifyChangesWatcher.py b/lib/ChangesWatcher/FanotifyChangesWatcher.py
+index 7647377..de3ee0d 100644
+--- a/lib/ChangesWatcher/FanotifyChangesWatcher.py
++++ b/lib/ChangesWatcher/FanotifyChangesWatcher.py
+@@ -1,8 +1,10 @@
+ #-*- coding: utf-8 -*-
+ 
++import collections
+ import os
+ import pyfanotify as fan
+ import select
++import threading
+ import time
+ 
+ from lib.ChangesWatcher.ChangesWatcher import *
+@@ -10,6 +12,11 @@ from lib.ChangesWatcher.ChangesWatcher import *
+ # Not every pyfanotify version exports FAN_ATTRIB, the value is fixed in linux/fanotify.h
+ FAN_ATTRIB = getattr(fan, 'FAN_ATTRIB', 0x00000004)
+ 
++# finder-search patch: changes are collected this long, then indexed together
++FLUSH_SECONDS = 2
++# finder-search patch: how often to look for datasets that were mounted (unlocked) or unmounted
++MOUNT_CHECK_SECONDS = 30
++
+ 
+ class FanotifyChangesWatcher(ChangesWatcher):
+     """ Uses fanotify to watch for changes """
+@@ -18,67 +25,143 @@ class FanotifyChangesWatcher(ChangesWatcher):
+         super().__init__(indexer)
+         self.fanotify = None
+         self.fanotify_client = None
+-        self.poller = None
++        self.mounts = {}
++        self.events = collections.deque()
++        self.wake = threading.Event()
++
++    def find_mounts(self) -> dict:
++        """
++        finder-search patch: {device: mount point} for every filesystem that holds a part of the directories.
++        A fanotify filesystem mark does not include child datasets, so each one needs its own mark. The mark goes
++        on the mount point, so that paths anywhere in the dataset can be resolved.
++        """
++        mounted = {}
++        with open('/proc/self/mountinfo', 'rb') as f:
++            for line in f:
++                fields = line.split()
++                # Later lines are mounted on top of earlier ones
++                mounted[os.fsdecode(fields[4].decode('unicode_escape').encode('latin-1'))] = fields[2].decode()
++
++        result = {}
++        for directory in self.indexer.directories:
++            directory = directory.rstrip('/')
++            above = [m for m in mounted if directory == m or directory.startswith(m.rstrip('/') + '/')]
++            below = [
++                m for m in mounted
++                if m.startswith(directory + '/') and self.indexer.path_should_be_indexed(m + '/', False)
++            ]
++            for mount in ([max(above, key=len)] if above else []) + below:
++                device = mounted[mount]
++                if device not in result or len(mount) < len(result[device]):
++                    result[device] = mount
++        return result
+ 
+     def start(self) -> bool:
+         """ Starts the changes watcher """
+-        self.fanotify = fan.Fanotify(init_fid=True, log=self.indexer.logger.getChild('pyfanotify'))
++        self.mounts = self.find_mounts()
++        fanotify = fan.Fanotify(init_fid=True, log=self.indexer.logger.getChild('pyfanotify'))
+ 
+         # See https://man7.org/linux/man-pages/man2/fanotify_mark.2.html
+-        event_types = (fan.FAN_CREATE | fan.FAN_DELETE | fan.FAN_DELETE_SELF | fan.FAN_RENAME | fan.FAN_ONDIR)
++        # finder-search patch: FAN_CLOSE_WRITE is needed too. A new file is created empty and written afterwards;
++        # without it the size of every new file stays 0.
++        event_types = (
++            fan.FAN_CREATE | fan.FAN_DELETE | fan.FAN_MOVED_FROM | fan.FAN_MOVED_TO | fan.FAN_ONDIR | fan.FAN_CLOSE_WRITE
++        )
++        # finder-search patch: no FAN_RENAME. pyfanotify 0.3.0 builds both of its paths from one directory, so the old
++        # path of every move to another directory is wrong.
+ 
+         if len(self.indexer.auto_delete_files) > 0 or len(self.indexer.auto_remove_xattrs) > 0:
+             # Only add the events if necessary
+-            event_types = event_types | fan.FAN_CLOSE_WRITE | fan.FAN_CLOSE_NOWRITE
++            event_types = event_types | fan.FAN_CLOSE_NOWRITE
+ 
+         if len(self.indexer.auto_remove_xattrs) > 0:
+             # Samba may set xattrs (e.g. macOS streams) after the last close of the file
+             event_types = event_types | FAN_ATTRIB
+ 
+-        for directory in self.indexer.directories:
+-            self.fanotify.mark(
+-                directory,
+-                is_type='fs',
+-                ev_types=event_types
+-            )
++        for mount in self.mounts.values():
++            fanotify.mark(mount, is_type='fs', ev_types=event_types)
++        fanotify.start()
++        client = fan.FanotifyClient(fanotify, path_pattern='*')
+ 
+-        self.fanotify.start()
+-
+-        self.fanotify_client = fan.FanotifyClient(self.fanotify, path_pattern='*')
+-        self.poller = select.poll()
+-        self.poller.register(self.fanotify_client.sock.fileno(), select.POLLIN)
++        # finder-search patch: pyfanotify hands events over through a socket that holds about 10 events in a
++        # container, and drops events when it is full for 0.75 seconds. Always read them at once, in a thread.
++        threading.Thread(target=self.read_events, args=(client,), daemon=True).start()
+ 
++        old_fanotify, self.fanotify, self.fanotify_client = self.fanotify, fanotify, client
++        if old_fanotify is not None:
++            old_fanotify.stop()
++        self.logger.info('Watching %d filesystem(s): %s' % (len(self.mounts), ', '.join(sorted(self.mounts.values()))))
+         return True
+ 
++    def read_events(self, client):
++        poller = select.poll()
++        poller.register(client.sock.fileno(), select.POLLIN)
++        while client is self.fanotify_client or self.fanotify_client is None or client.fanotify.is_alive():
++            if not poller.poll(1000):
++                continue
++            for event in client.get_events():
++                if event.path:
++                    self.events.append((event.ev_types, [os.fsdecode(path) for path in event.path]))
++            self.wake.set()
++
+     def watch(self, timeout: float) -> int:
+         """ Watches for changes via fanotify until the timeout is reached. """
+ 
+         stop_at = time.time() + timeout
+-        self.logger.info('Monitoring changes via fanotify until next indexing run in %s seconds.' % timeout)
++        self.logger.info('Monitoring changes via fanotify until next indexing run in %d seconds.' % timeout)
+ 
+         changes = 0
++        pending = {}  # paths to look at again: index what exists, delete what is gone
++        trees = {}  # directories to look at again with everything below them
++        flush_at = None
++        check_mounts_at = time.time() + MOUNT_CHECK_SECONDS
++
+         while time.time() <= stop_at:
+-            poll_timeout = stop_at - time.time()
+-            self.logger.debug('Polling for fanotify events with timeout %d seconds.' % poll_timeout)
+-            # Wait for next event with a timeout (in ms)
+-            self.poller.poll(poll_timeout * 1000)
+-            for event in self.fanotify_client.get_events():
+-                if fan.FAN_CREATE & event.ev_types:
+-                    changes += self.indexer.import_path_into_elasticsearch(event.path[0].decode('utf-8', 'surrogateescape'))
+-                elif fan.FAN_DELETE & event.ev_types or fan.FAN_DELETE_SELF & event.ev_types:
+-                    changes += self.indexer.delete_path_from_elasticsearch(event.path[0].decode('utf-8', 'surrogateescape'))
+-                elif fan.FAN_RENAME & event.ev_types:
+-                    changes += self.indexer.rename_path_in_elasticsearch(
+-                        event.path[0].decode('utf-8', 'surrogateescape'),
+-                        event.path[1].decode('utf-8', 'surrogateescape'),
+-                    )
+-                elif fan.FAN_CLOSE_WRITE & event.ev_types or fan.FAN_CLOSE_NOWRITE & event.ev_types:
++            wait_until = min(stop_at, check_mounts_at, flush_at or stop_at)
++            self.wake.wait(max(0.0, wait_until - time.time()))
++            self.wake.clear()
++
++            while self.events:
++                event_types, paths = self.events.popleft()
++
++                # Events for one path can arrive merged or late, so they only say where to look; the disk decides
++                path = paths[0]
++                is_dir = bool(fan.FAN_ONDIR & event_types)
++                if is_dir and (fan.FAN_DELETE | fan.FAN_MOVED_FROM | fan.FAN_MOVED_TO) & event_types:
++                    # Everything below moved or went too. (Deletes below a directory that is gone cannot be resolved
++                    # to a path any more, so their own events never arrive.)
++                    trees[path] = 1
++                elif (fan.FAN_CREATE | fan.FAN_DELETE | fan.FAN_MOVED_FROM | fan.FAN_MOVED_TO | fan.FAN_CLOSE_WRITE) & event_types:
++                    pending[path] = 1
++
++                if (fan.FAN_CLOSE_WRITE | fan.FAN_CLOSE_NOWRITE) & event_types:
+                     # Delete this file on close (when writing to it is done).
+-                    self.indexer.handle_auto_deletion(event.path[0].decode('utf-8', 'surrogateescape'))
+-
+-                if (fan.FAN_CLOSE_WRITE | fan.FAN_CLOSE_NOWRITE | FAN_ATTRIB) & event.ev_types:
+-                    # Events can be merged (e.g. FAN_CREATE | FAN_ATTRIB), so this is no elif
+-                    self.indexer.handle_auto_xattr_removal(event.path[0].decode('utf-8', 'surrogateescape'))
+-
+-
++                    self.indexer.handle_auto_deletion(paths[0])
++                if (fan.FAN_CLOSE_WRITE | fan.FAN_CLOSE_NOWRITE | FAN_ATTRIB) & event_types:
++                    self.indexer.handle_auto_xattr_removal(paths[0])
++
++                if (pending or trees) and flush_at is None:
++                    flush_at = time.time() + FLUSH_SECONDS
++                if flush_at is not None and time.time() >= flush_at:
++                    break
++
++            if flush_at is not None and time.time() >= flush_at:
++                changes += self.indexer.sync_paths(pending, trees)
++                pending, trees = {}, {}
++                flush_at = None
++                if self.events:
++                    self.wake.set()
++
++            if time.time() >= check_mounts_at:
++                check_mounts_at = time.time() + MOUNT_CHECK_SECONDS
++                before, now = self.mounts, self.find_mounts()
++                if now != before:
++                    self.logger.info('The mounted datasets changed.')
++                    self.start()
++                    if now.items() - before.items():
++                        # A dataset appeared: it needs a rescan, at once or in the next rescan window
++                        self.indexer.rescan_soon = True
++                        break
++
++        changes += self.indexer.sync_paths(pending, trees)
+         return changes
+diff --git a/lib/Fs2EsIndexer.py b/lib/Fs2EsIndexer.py
+index d02f394..b43bbd1 100644
+--- a/lib/Fs2EsIndexer.py
++++ b/lib/Fs2EsIndexer.py
+@@ -59,6 +59,16 @@ class Fs2EsIndexer(object):
+         self.dump_documents_on_error = config.get('dump_documents_on_error', False)
+         self.daemon_initial_index = config.get('daemon_initial_index', True)
+ 
++        # finder-search patch: daemon rescans only start inside this UTC window ("2-7"), for pools that must stay quiet
++        self.rescan_soon = False
++        self.rescan_window = None
++        if config.get('rescan_window_utc'):
++            window = re.match(r'^(\d{1,2})-(\d{1,2})$', str(config['rescan_window_utc']))
++            if not window or not all(0 <= int(h) <= 24 for h in window.groups()) or window.group(1) == window.group(2):
++                self.logger.error('"rescan_window_utc" must look like "2-7" (hours, UTC).')
++                exit(1)
++            self.rescan_window = (int(window.group(1)), int(window.group(2)))
++
+         self.daemon_wait_time = config.get('wait_time', '30m')
+         re_match = re.match(r'^(\d+)(\w)$', self.daemon_wait_time)
+         if re_match:
+@@ -201,6 +211,63 @@ class Fs2EsIndexer(object):
+         """ Maps the path to a unique elasticsearch document ID """
+         return hashlib.sha256(path.encode('utf-8', 'surrogateescape')).hexdigest()
+ 
++    @staticmethod
++    def document_signature(document) -> typing.Union[tuple, None]:
++        """ finder-search patch: what decides if an already indexed path is out of date: its size and change time """
++        f = document['_source']['file']
++        modified = f.get('last_modified')
++        return f.get('filesize'), int(modified) if modified is not None else None
++
++    def daemon_seconds_until_rescan(self) -> float:
++        """ finder-search patch: wait_time, extended to the next start of the rescan window """
++        wait = self.daemon_wait_seconds
++        if self.daemon_initial_index is False:
++            # Without a start-up crawl, count from the last full scan, so that restarts do not postpone it forever
++            last = self.scan_state().get('last_full_scan')
++            wait = max(0, last + wait - time.time()) if last else 0
++        if self.rescan_soon:
++            wait = 0
++        if self.rescan_window is None:
++            return wait
++        start, end = self.rescan_window
++        at = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=wait)
++        inside = start <= at.hour < end if start < end else (at.hour >= start or at.hour < end)
++        if inside:
++            return wait
++        begin = at.replace(hour=start % 24, minute=0, second=0, microsecond=0)
++        if begin <= at:
++            begin += datetime.timedelta(days=1)
++        return wait + (begin - at).total_seconds()
++
++    def scan_state(self) -> dict:
++        """ finder-search patch: the result of the last full scan, stored in the index itself """
++        mapping = self.elasticsearch.indices.get_mapping(index=self.elasticsearch_index)
++        return next(iter(mapping.values()))['mappings'].get('_meta', {})
++
++    def save_scan_state(self, skipped: list):
++        meta = self.scan_state()
++        if skipped:
++            meta['skipped_directories'] = skipped
++        else:
++            meta.pop('skipped_directories', None)
++        meta['last_full_scan'] = int(time.time())
++        self.elasticsearch.indices.put_mapping(index=self.elasticsearch_index, meta=meta)
++
++    def document_ids_below(self, paths: list) -> list:
++        """ finder-search patch: the IDs of these paths and of everything below them, without a result limit """
++        ids = []
++        self.elasticsearch.indices.refresh(index=self.elasticsearch_index)
++        for start in range(0, len(paths), 100):
++            conditions = []
++            for path in paths[start:start + 100]:
++                safe_path = path.encode('utf-8', 'surrogateescape').decode('utf-8', 'replace').rstrip('/')
++                conditions += [{'term': {'path.real': safe_path}}, {'prefix': {'path.real': safe_path + '/'}}]
++            ids += [hit['_id'] for hit in elasticsearch.helpers.scan(
++                self.elasticsearch, index=self.elasticsearch_index, _source=False, size=5000,
++                query={'query': {'bool': {'should': conditions}}}
++            )]
++        return ids
++
+     def elasticsearch_bulk_action(self, documents):
+         """ Imports documents into elasticsearch or deletes documents from there """
+ 
+@@ -211,7 +278,7 @@ class Fs2EsIndexer(object):
+             # finder-search patch: one bad document must not stop the whole run. Log it and go on.
+             ok, errors = elasticsearch.helpers.bulk(
+                 self.elasticsearch, documents, index=self.elasticsearch_index,
+-                raise_on_error=False, raise_on_exception=False
++                raise_on_error=False, raise_on_exception=False, ignore_status=[404]
+             )
+             for error in errors[:max(0, 20 - self.failed_documents)]:
+                 self.logger.error('Document failed: %s' % json.dumps(error, default=str)[:1000])
+@@ -343,22 +410,35 @@ class Fs2EsIndexer(object):
+     def index_directories(self):
+         """ Imports the content of the directories and all of its subdirectories into the elasticsearch index """
+ 
+-        # finder-search patch: a locked encrypted dataset (or an unmounted one) shows up as an empty
+-        # directory. Crawling it would delete all of its documents. Skip the whole run instead.
++        # finder-search patch: a locked encrypted dataset (or a moved or unmounted share) shows up as an empty or
++        # missing directory. Crawling it would delete all of its documents. Skip that directory and keep its
++        # documents, but go on with the others.
++        directories = []
++        kept_ids = {}
+         for directory in self.directories:
+             try:
+                 empty = len(os.listdir(directory)) == 0  # bind mounts are always mount points, so test content
+             except OSError:
+                 empty = True
+             if empty:
+-                self.logger.error('Directory "%s" is empty or unreadable (locked dataset?). Skipping this run; the index is kept.' % directory)
+-                return
++                self.logger.error('Directory "%s" is empty or unreadable (locked dataset or moved share?). Skipping it; its documents are kept.' % directory)
++                for document_id in self.document_ids_below([directory]):
++                    kept_ids[document_id] = self.elasticsearch_document_ids.pop(document_id, None)
++            else:
++                directories.append(directory)
++
++        skipped = [directory for directory in self.directories if directory not in directories]
++        if len(directories) == 0:
++            self.elasticsearch_document_ids.update(kept_ids)
++            self.save_scan_state(skipped)
++            return
+ 
+         # Copy the document IDs to _old and create a new
+         elasticsearch_document_ids_old = self.elasticsearch_document_ids
+-        self.elasticsearch_document_ids = {}
++        self.elasticsearch_document_ids = kept_ids
+ 
+         paths_total = 0
++        documents_changed = 0
+         documents = []
+         documents_to_be_indexed = 0
+         documents_indexed = 0
+@@ -367,7 +447,7 @@ class Fs2EsIndexer(object):
+ 
+         self.logger.info('Starting to index the files and directories ...')
+ 
+-        for directory in self.directories:
++        for directory in directories:
+             self.logger.info('- Starting to index directory "%s" ...' % directory)
+ 
+             for root, dirs, files in os.walk(directory):
+@@ -389,9 +469,12 @@ class Fs2EsIndexer(object):
+ 
+                         paths_total += 1
+ 
+-                        # TODO Update of last_modified date if self.index_file_dates is true
+-                        if document['_id'] not in elasticsearch_document_ids_old:
+-                            # Only add _new_ files and dirs to the index
++                        # finder-search patch: add new paths, and refresh paths whose size or date changed
++                        signature = self.document_signature(document)
++                        known = document['_id'] in elasticsearch_document_ids_old
++                        if not known or elasticsearch_document_ids_old[document['_id']] != signature:
++                            if known:
++                                documents_changed += 1
+                             documents.append(document)
+                             documents_to_be_indexed += 1
+ 
+@@ -414,7 +497,7 @@ class Fs2EsIndexer(object):
+                         except:
+                             pass
+ 
+-                        self.elasticsearch_document_ids[document['_id']] = 1
++                        self.elasticsearch_document_ids[document['_id']] = signature
+ 
+             self.logger.info('- Indexing of directory "%s" done.' % directory)
+ 
+@@ -475,9 +558,11 @@ class Fs2EsIndexer(object):
+                 start_index += self.elasticsearch_bulk_size
+                 end_index += self.elasticsearch_bulk_size
+ 
++        self.save_scan_state(skipped)
+         self.logger.info('Total paths crawled: %s' % self.format_count(paths_total))
+         self.logger.info('Names not valid UTF-8 (indexed with U+FFFD): %s; failed documents: %s' % (self.format_count(self.invalid_names), self.format_count(self.failed_documents)))
+-        self.logger.info('New paths indexed: %s' % self.format_count(documents_indexed))
++        self.logger.info('New paths indexed: %s; changed paths updated: %s' % (
++            self.format_count(documents_indexed - documents_changed), self.format_count(documents_changed)))
+         self.logger.info('Old paths deleted: %s' % self.format_count(old_document_count))
+         self.logger.info('Indexing run done after %.2f minutes.' % (max(0, time.time() - start_time) / 60))
+         self.logger.info('Elasticsearch import lasted %.2f minutes.' % (max(0, self.duration_elasticsearch) / 60))
+@@ -549,7 +634,7 @@ class Fs2EsIndexer(object):
+             parent_dir_is_included = False
+ 
+             for directory in self.directories:
+-                if path.startswith(directory):
++                if path == directory or path.startswith(directory.rstrip('/') + '/'):
+                     parent_dir_is_included = True
+                     break
+ 
+@@ -614,12 +699,16 @@ class Fs2EsIndexer(object):
+ 
+         while True:
+             if changes_watcher_active:
+-                changes = self.changes_watcher.watch(self.daemon_wait_seconds)
++                changes = self.changes_watcher.watch(self.daemon_seconds_until_rescan())
+                 self.logger.info('%d filesystem changes in this waiting period handled.' % changes)
++                if self.rescan_soon and self.daemon_seconds_until_rescan() > 0:
++                    # finder-search patch: go on watching until the rescan window opens
++                    continue
+             else:
+                 self.logger.info('No changes-watcher is active, starting next indexing run in %s.' % self.daemon_wait_time)
+-                time.sleep(self.daemon_wait_seconds)
++                time.sleep(self.daemon_seconds_until_rescan())
+ 
++            self.rescan_soon = False
+             self.index_directories()
+ 
+     def search(self, search_path: str, search_term=None, search_filename=None, verbose: bool = False):
+@@ -693,7 +782,10 @@ class Fs2EsIndexer(object):
+                 query={
+                     "match_all": {}
+                 },
+-                stored_fields=[],
++                source=False,
++                docvalue_fields=[
++                    {'field': 'file.filesize'}, {'field': 'file.last_modified', 'format': 'epoch_second'}
++                ],
+                 size=self.elasticsearch_bulk_size,
+                 scroll='1m'
+             )
+@@ -712,7 +804,12 @@ class Fs2EsIndexer(object):
+ 
+         while len(resp['hits']['hits']) > 0:
+             for document in resp['hits']['hits']:
+-                self.elasticsearch_document_ids[document['_id']] = 1
++                fields = document.get('fields', {})
++                size = fields.get('file.filesize', [None])[0]
++                modified = fields.get('file.last_modified', [None])[0]
++                self.elasticsearch_document_ids[document['_id']] = (
++                    size, int(float(modified)) if modified is not None else None
++                )
+ 
+             self.logger.debug('- Calling es.scroll() with ID "%s"' % resp['_scroll_id'])
+ 
+@@ -811,7 +908,7 @@ class Fs2EsIndexer(object):
+ 
+         self.logger.debug('*- Import ES doc for "%s"' % path)
+ 
+-        self.elasticsearch_document_ids[document['_id']] = 1
++        self.elasticsearch_document_ids[document['_id']] = self.document_signature(document)
+ 
+         self.elasticsearch.index(
+             index=self.elasticsearch_index,
+@@ -851,19 +948,73 @@ class Fs2EsIndexer(object):
+         return 1
+ 
+     def rename_path_in_elasticsearch(self, source_path: str, target_path: str) -> int:
+-        # If source_path WAS a directory, we have to move all files and subdirectories BELOW it too.
+-        changes = 0
+-        resp = self.search(source_path)
+-        for hit in resp['hits']['hits']:
+-            # Each of these documents got moved from source_path to target_path!
++        # finder-search patch: upstream moved only the first 100 documents below a renamed directory
++        return self.sync_paths([], [source_path, target_path])
+ 
+-            hit_old_path = hit['_source']['path']['real']
+-            changes += self.delete_path_from_elasticsearch(hit['_source']['path']['real'])
++    def import_tree_into_elasticsearch(self, path: str) -> int:
++        """ finder-search patch: indexes a path and, if it is a directory, everything below it """
++        def paths():
++            yield path
++            if os.path.isdir(path) and not os.path.islink(path):
++                for root, dirs, files in os.walk(path):
++                    for name in itertools.chain(files, dirs):
++                        yield os.path.join(root, name)
+ 
+-            hit_new_path = hit_old_path.replace(source_path, target_path, 1)
+-            changes += self.import_path_into_elasticsearch(hit_new_path)
++        return self.import_paths_into_elasticsearch(paths())
+ 
+-        return changes
++    def sync_paths(self, paths, trees=()) -> int:
++        """
++        finder-search patch: makes the index match the disk for these paths, and for these directories with
++        everything below them: indexes what exists and deletes the documents of what does not.
++        """
++        chosen = set(trees)
++        # A tree inside another tree is already covered
++        trees = [
++            tree for tree in trees
++            if not any(tree[:i] in chosen for i, char in enumerate(tree) if char == '/' and i > 0)
++            and self.path_should_be_indexed(tree, True)
++        ]
++        gone = []
++        if trees:
++            gone += self.document_ids_below(trees)
++        exists = []
++        for path in paths:
++            if os.path.lexists(path):
++                exists.append(path)
++            elif ':' not in path and self.path_should_be_indexed(path, True):
++                gone.append(self.elasticsearch_map_path_to_id(path))
++
++        for document_id in gone:
++            self.elasticsearch_document_ids.pop(document_id, None)
++        for start in range(0, len(gone), self.elasticsearch_bulk_size):
++            self.elasticsearch_bulk_action([
++                {'_op_type': 'delete', '_id': document_id}
++                for document_id in gone[start:start + self.elasticsearch_bulk_size]
++            ])
++
++        count = len(gone) + self.import_paths_into_elasticsearch(exists)
++        for tree in trees:
++            count += self.import_tree_into_elasticsearch(tree)
++        return count
++
++    def import_paths_into_elasticsearch(self, paths) -> int:
++        """ finder-search patch: indexes many paths with bulk requests; paths that are gone are skipped """
++        documents, count = [], 0
++        for path in paths:
++            if ':' in path or not self.path_should_be_indexed(path, True):
++                continue
++            document = self.elasticsearch_map_path_to_document(path=path, filename=os.path.basename(path))
++            if document is None:
++                continue
++            self.elasticsearch_document_ids[document['_id']] = self.document_signature(document)
++            documents.append(document)
++            count += 1
++            if len(documents) >= self.elasticsearch_bulk_size:
++                self.elasticsearch_bulk_action(documents)
++                documents = []
++        if documents:
++            self.elasticsearch_bulk_action(documents)
++        return count
+ 
+     @staticmethod
+     def _normalise(value):

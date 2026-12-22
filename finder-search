@@ -10,14 +10,14 @@
 
 Python standard library only. Settings live in HOME/settings.json; nothing else needs editing.
 """
-import argparse, importlib.util, json, os, random, shutil, subprocess, sys, time, urllib.error, urllib.request
+import argparse, contextlib, importlib.util, io, json, os, random, shutil, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 VERSION = open(os.path.join(HERE, 'indexer/VERSION')).read().strip()
 IMAGE = 'ghcr.io/lelanddutcher/finder-search-indexer'
 ES_IMAGE = 'elasticsearch:9.4.10'
 # The gateway keeps Samba's connections open while the app updates, so it changes only when this number does
-GATEWAY_VERSION = '0.2.0'
+GATEWAY_VERSION = '0.3.0'
 ES = 'http://127.0.0.1:9210'
 POINTER = '/root/.finder-search-home'      # remembers HOME between runs
 CONFIG_FILES = ('es-index-settings.json', 'es-index-mapping.json', 'elasticsearch_mappings.json')
@@ -267,6 +267,20 @@ def cron(s, on):
             'schedule': {'minute': '15', 'hour': '6', 'dom': '*', 'month': '*', 'dow': '*'}}))
 
 
+def notify(s, text):
+    """Send a message to the address given with --notify: ntfy, Slack, Discord, or anything that takes plain text"""
+    url = s['notify']
+    host = urllib.parse.urlsplit(url).hostname or ''
+    key = 'text' if host.endswith('slack.com') else 'content' if host.endswith(('discord.com', 'discordapp.com')) else None
+    body, kind = (json.dumps({key: text[:1900]}), 'application/json') if key else (text, 'text/plain; charset=utf-8')
+    try:
+        urllib.request.urlopen(urllib.request.Request(url, body.encode(), {'Content-Type': kind, 'User-Agent': 'finder-search'}), timeout=20).close()
+        return True
+    except (OSError, ValueError) as e:         # without the address: it may hold a secret
+        print(f'the notification could not be sent: {type(e).__name__}')
+        return False
+
+
 def ask(question, default):
     if not sys.stdin.isatty():
         return default
@@ -310,6 +324,8 @@ def setup(a):
               '      Someone with the disks could read them. To avoid that, add: --encrypted-index POOL')
         if not a.yes and ask('Go on anyway? yes/no', 'no') != 'yes':
             die('stopped. Add --encrypted-index POOL, or pass --yes to go on.')
+    if a.notify and not a.notify.startswith(('https://', 'http://')):
+        die('--notify needs an address that starts with https:// or http://')
     global ES
     if not old and app_named(a.app or 'finder-search'):
         die(f"the app is installed already, but {home} holds no settings. Pass --home with its folder.")
@@ -317,6 +333,7 @@ def setup(a):
         print(f'updating the installation in {home}')
     s = {**old, 'version': VERSION, 'home': home, 'app': a.app or old.get('app', 'finder-search'), 'port': a.port or old.get('port', 9200), 'memory': a.memory or old.get('memory', '2g'),
          'image': a.image or f'{IMAGE}:{VERSION}', 'quiet_hours_utc': a.quiet_hours_utc or old.get('quiet_hours_utc'),
+         'notify': (a.notify if a.notify is not None else old.get('notify')) or None,
          'exclude': old.get('exclude', []), 'enabled': old.get('enabled', False),
          'shares': {n: {'path': usable[n]['path'], 'speed': usable[n]['speed']} for n in names}}
     ES = f"http://127.0.0.1:{s['port'] + 10}"
@@ -356,9 +373,11 @@ def setup(a):
             die(f'the moved index does not answer. The old one is still in {moved}. Run doctor.')
         shutil.rmtree(moved)
         print(f'The old, unencrypted index in {moved} was deleted. ZFS snapshots of it, if you have any, still hold it.')
-    if not (midclt('user.query', '[["username","=","root"]]')[0].get('email') and midclt('mail.config').get('outgoingserver')):
-        print('NOTE: a daily check runs at 06:15 and e-mails problems to the root user. No e-mail is set up on this NAS;\n'
-              '      set one in the TrueNAS settings (e-mail, and the root user), or run doctor now and then.')
+    if a.notify and notify(s, 'finder-search: notifications work. You get a message here when the daily check finds a problem.'):
+        print('A test notification was sent.')
+    if not s['notify'] and not (midclt('user.query', '[["username","=","root"]]')[0].get('email') and midclt('mail.config').get('outgoingserver')):
+        print('NOTE: a daily check runs at 06:15 and e-mails problems to the root user, but no e-mail is set up on this NAS.\n'
+              '      Set one up in TrueNAS, or run setup with --notify https://ntfy.sh/SOME-SECRET-NAME, or run doctor now and then.')
     when = f"during {s['quiet_hours_utc']} UTC" if s['quiet_hours_utc'] else 'now'
     print(f'\nInstalled. Indexing starts now; hard disk shares are scanned {when}.\n'
           'Your SMB shares are unchanged. Next:\n  ./finder-search doctor    until it says everything is OK\n'
@@ -392,7 +411,14 @@ def doctor(a):
             problems.append(bad)
         return ok
 
-    waiting = []
+    waiting, repaired = [], []
+    app = app_named(s['app'])
+    if a.quiet and app and app['state'] == 'RUNNING':      # the daily check repairs what needs no decision and no SMB restart
+        found = smb_shares()
+        repaired = follow_moves(s, found, [n for n in s['shares'] if n in found])
+        if repaired:
+            with contextlib.redirect_stdout(io.StringIO()):
+                deploy(s)
     for name in (s['app'], s['app'] + '-gateway'):
         app = app_named(name)
         check(app and app['state'] == 'RUNNING', f'app {name} is running', f"app {name} is {app['state'] if app else 'not installed. Run: finder-search setup'}")
@@ -470,8 +496,12 @@ def doctor(a):
         check(not off, 'search is on for every chosen share', f"search is off for: {', '.join(off)}. Run: finder-search enable")
     else:
         say('note    search is not switched on yet (finder-search enable)')
-    if problems and a.quiet:      # TrueNAS e-mails this to the root user's address
-        print('finder-search found a problem:\n- ' + '\n- '.join(problems))
+    if a.quiet and (problems or repaired):     # TrueNAS e-mails this to the root user's address
+        text = '\n'.join((['finder-search followed a moved share and is indexing it again:'] + [f'- {t}' for t in repaired] if repaired else [])
+                         + (['finder-search found a problem:'] + [f'- {t}' for t in problems] if problems else []))
+        print(text)
+        if s.get('notify'):
+            notify(s, text)
     say('\n' + (f'{len(problems)} problem(s)' if problems else 'Not finished yet; run doctor again later' if waiting else 'Everything is OK'))
     return 1 if problems else 2 if waiting and not a.quiet else 0
 
@@ -505,6 +535,16 @@ def disable(a):
     return rc
 
 
+def follow_moves(s, found, names):
+    """Take over new paths and disk types from TrueNAS; returns what changed"""
+    changed = []
+    for n in names:
+        if any(found[n][k] != s['shares'][n][k] for k in ('path', 'speed')):
+            changed.append(f"share {n}: {s['shares'][n]['path']} -> {found[n]['path']}")
+            s['shares'][n].update({k: found[n][k] for k in ('path', 'speed')})
+    return changed
+
+
 def sync(a):
     s = load(a)
     found = smb_shares()
@@ -514,10 +554,10 @@ def sync(a):
             print(f'share {n} no longer exists: removed from the index settings')
             del s['shares'][n]
             changed.append(n)
-        elif any(found[n][k] != s['shares'][n][k] for k in ('path', 'speed')):
-            print(f"share {n}: {s['shares'][n]['path']} -> {found[n]['path']}")
-            s['shares'][n].update({k: found[n][k] for k in ('path', 'speed')})
-            changed.append(n)
+    moved = follow_moves(s, found, s['shares'])
+    changed += moved
+    for line in moved:
+        print(line)
     if not s['shares']:
         die('no share is left')
     if not changed:
@@ -562,6 +602,7 @@ def main():
             c.add_argument('--quiet-hours-utc', metavar='2-7', help='scan hard disk shares only in these hours (UTC)')
             c.add_argument('--contents', metavar='SHARES', help='shares to search inside PDF, Office and text files too ("" for none)')
             c.add_argument('--encrypted-index', metavar='POOL', help='keep the index on a new encrypted dataset in this pool')
+            c.add_argument('--notify', metavar='URL', help='send problems of the daily check to this ntfy, Slack or Discord address ("" for none)')
             c.add_argument('--memory', help='memory for the index, default 2g')
             c.add_argument('--build', action='store_true', help='build the indexer image here instead of downloading it')
             for hidden, kind in (('--image', str), ('--app', str), ('--port', int)):      # for tests

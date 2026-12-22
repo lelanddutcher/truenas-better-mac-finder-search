@@ -30,7 +30,7 @@ fs.subprocess = argparse.Namespace(run=lambda *a, **k: argparse.Namespace(stdout
 
 def setup(**given):
     a = argparse.Namespace(**{**dict(home=None, shares=None, yes=True, dry_run=True, quiet_hours_utc=None, memory=None, build=False,
-                                     contents=None, encrypted_index=None, image=None, app=None, port=None), **given})
+                                     contents=None, encrypted_index=None, notify=None, image=None, app=None, port=None), **given})
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         fs.setup(a)
@@ -67,6 +67,7 @@ fs.open = lambda p, *a: opened(f'{home}/settings.json' if p == '/mnt/ssd/fs/sett
 kept = setup()['settings']
 check('it keeps every earlier choice', all(kept[k] == s[k] for k in ('enabled', 'index_dir', 'index_names', 'memory', 'quiet_hours_utc', 'shares')))
 check('options change only what they name', setup(shares='films', contents='')['settings']['shares'] == {'films': {'path': '/mnt/hdd/films', 'speed': 'heavy'}})
+check('--notify is kept, and "" removes it', setup(notify='https://x.test/a')['settings']['notify'] == 'https://x.test/a' and setup(notify='')['settings']['notify'] is None)
 fs.os.path.exists, fs.existing_home = exists, original
 os.remove(fs.POINTER)
 try:
@@ -75,3 +76,16 @@ try:
 except SystemExit as e:
     refused = 'installed already' in str(e)
 check('a second installation over a running app is refused', refused)
+
+# A share that moved is followed; a deleted one is left for the user to decide
+s = {'shares': {'docs': {'path': '/mnt/old/docs', 'speed': 'heavy', 'contents': True}, 'gone': {'path': '/mnt/ssd/gone', 'speed': 'fast'}}}
+found = fs.smb_shares()
+moved = fs.follow_moves(s, found, [n for n in s['shares'] if n in found])
+check('a moved share is followed and keeps its options', moved == ['share docs: /mnt/old/docs -> /mnt/ssd/docs']
+      and s['shares']['docs'] == {'path': '/mnt/ssd/docs', 'speed': 'fast', 'contents': True} and 'gone' in s['shares'])
+
+sent = []
+fs.urllib.request.urlopen = lambda r, timeout: sent.append((r.get_header('Content-type'), r.data)) or io.BytesIO()
+for url in ('https://hooks.slack.com/x', 'https://discord.com/api/webhooks/x', 'https://ntfy.sh/x'):
+    fs.notify({'notify': url}, 'é')
+check('notifications fit Slack, Discord and ntfy', [json.loads(d) if 'json' in k else d.decode() for k, d in sent] == [{'text': 'é'}, {'content': 'é'}, 'é'])

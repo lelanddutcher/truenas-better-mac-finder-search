@@ -11,6 +11,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends git gcc libc6-d
  && apt-get purge -y gcc libc6-dev git && apt-get autoremove -y && rm -rf /var/lib/apt/lists/* /opt/fs2es-indexer/.git
 COPY gateway.py /opt/gateway.py
 COPY VERSION /opt/fs2es-indexer/FINDER_SEARCH_VERSION
+# A clone in a folder with inherited permissions can be private to root; the gateway does not run as root
+RUN chmod 644 /opt/gateway.py /opt/fs2es-indexer/FINDER_SEARCH_VERSION
 LABEL org.opencontainers.image.source="https://github.com/lelanddutcher/truenas-better-mac-finder-search"
 LABEL org.opencontainers.image.licenses="GPL-3.0"
 WORKDIR /opt/fs2es-indexer

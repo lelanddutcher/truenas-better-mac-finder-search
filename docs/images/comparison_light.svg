@@ -38,7 +38,7 @@ text{font-kerning:normal;text-rendering:geometricPrecision}
 <text x="36.0" y="436.0" font-family="Inter" font-weight="600" font-size="19" fill="#15171a">TrueNAS version</text>
 <text x="242.0" y="439.0" font-family="Inter" font-weight="600" font-size="23" fill="#15171a">Any</text>
 <text x="421.3" y="439.0" font-family="Inter" font-weight="600" font-size="23" fill="#15171a">27+</text>
-<text x="600.7" y="439.0" font-family="Inter" font-weight="600" font-size="23" fill="#15171a">25.10 tested</text>
+<text x="600.7" y="439.0" font-family="Inter" font-weight="600" font-size="23" fill="#15171a">25.10, 27.0</text>
 <text x="600.7" y="465.0" font-family="Inter" font-weight="400" font-size="19" fill="#474c54">Samba with</text>
 <text x="600.7" y="489.0" font-family="Inter" font-weight="400" font-size="19" fill="#474c54">Spotlight support</text>
 <rect x="36.0" y="512.0" width="728.0" height="1.0" rx="0" fill="#e4e6ea"/>

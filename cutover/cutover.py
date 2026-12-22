@@ -106,8 +106,8 @@ def wanted_global(current):
 
 def check_version():
     version = midclt('system.info')['version']
-    if not version.startswith('25.10') and os.environ.get('FS_ALLOW_UNTESTED') != '1':
-        raise SystemExit(f'TrueNAS {version}: only 25.10 is tested. Set FS_ALLOW_UNTESTED=1 to try anyway.')
+    if not version.startswith(('25.10', '27.0')) and os.environ.get('FS_ALLOW_UNTESTED') != '1':
+        raise SystemExit(f'TrueNAS {version}: only 25.10 and 27.0 are tested. Set FS_ALLOW_UNTESTED=1 to try anyway.')
 
 
 def selected(byname):
@@ -140,6 +140,9 @@ def apply():
     check_version()
     os.makedirs(STATE, exist_ok=True)
     cfg = midclt('smb.config')
+    if 'SPOTLIGHT' in cfg.get('search_protocols', []):
+        raise SystemExit("TrueNAS's own search (TrueSearch) is on. Switch it off first: System > Services > SMB > "
+                         'Advanced Settings > Enable Search (Spotlight).')
     shares = selected(shares_by_name())
     changes = {s['name']: legacy_options(s) for s in shares if not is_set(s)}      # also validates every purpose first
     # The backup keeps each share as it was before its FIRST change; later runs only add shares

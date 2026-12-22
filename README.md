@@ -11,12 +11,12 @@ method, a walk over every folder, would take **about 18 minutes**.
   <img alt="Find one file on a 1.37 million-file share: about 18 minutes with a full brute-force walk, 0.54 seconds with the index" src="docs/images/speed_light.png" width="800">
 </picture>
 
-**Status: 0.1, early.** It runs daily on one TrueNAS 25.10 system with 2 million files. Other TrueNAS versions are
-untested. This is an independent project, not affiliated with TrueNAS.
+**Status: early.** It runs daily on one TrueNAS 25.10 system with 2 million files. It was also tested on a fresh TrueNAS
+27.0.1: install, search from a Mac, reboot and uninstall. Other versions are refused. This is an independent project, not affiliated with TrueNAS.
 
 ## Install
 
-You need TrueNAS **25.10**, a pool chosen for Apps, and about 3 GB of free memory. Open a shell on the NAS
+You need TrueNAS **25.10** or **27.0**, a pool chosen for Apps, and about 3 GB of free memory. Open a shell on the NAS
 (System > Shell, or SSH) as root:
 
 ```sh
@@ -44,21 +44,29 @@ To undo everything: `sudo ./finder-search uninstall`. It restores the settings o
 | `sync` | Follows a share that moved to another path. |
 | `uninstall` | Switches search off, removes the app and the daily check. |
 
+Options for `setup`:
+
+| Option | What it does |
+|---|---|
+| `--contents SHARE,SHARE` | Also search **inside** PDF, Word, Excel, PowerPoint, OpenDocument and text files of these shares. Off by default: it reads every such file once and stores its text in the index. |
+| `--encrypted-index POOL` | Keep the index on a new encrypted dataset. TrueNAS holds the key and unlocks it at start-up. |
+| `--quiet-hours-utc 2-7` | Scan hard disk pools only in these hours. |
+| `--memory 4g` | Memory for the index, default 2g. |
+
 Hard disk pools: `setup --quiet-hours-utc 2-7` scans them only in those hours. The scan always uses at most half a CPU
 core. As a guide, 1.43 million paths took 29 to 49 minutes.
 
 ## Before you install: know these
 
-- **File names from encrypted datasets are stored in the index.** Contents are not. If the index folder is not on an
-  encrypted dataset, someone with the disks could read the names. `setup` warns you. Choose a folder on an encrypted
-  dataset if that matters to you.
-- **The index has no password**, because Samba cannot log in to Elasticsearch. It listens only on the NAS itself, but
-  any user or container with access to the NAS's own network address 127.0.0.1 can read the names. Mac users only see
+- **File names from encrypted datasets are stored in the index** (and texts, with `--contents`). If the index is not on an
+  encrypted dataset, someone with the disks could read them. `setup` warns you; `--encrypted-index POOL` solves it.
+- **The index has no password**, because Samba cannot log in to it. It listens only on the NAS itself, but every user or
+  container that can reach the NAS's own address 127.0.0.1 can read the names. Mac users only see
   files that they may open: Samba checks each result against their permissions.
 - **The indexer is a privileged container** with a read-only view of `/mnt`. Linux allows watching a whole filesystem for
   changes only with that right.
 - **`enable` changes the purpose of the shares** to "Legacy share", the only kind that carries an extra setting per share
-  in TrueNAS 25.10. Everything else about the share stays, and a backup is kept. Time Machine shares cannot be searched.
+  in TrueNAS. Everything else about the share stays, and a backup is kept. Time Machine shares cannot be searched.
 - **Locking a dataset or exporting a pool** may fail while the app watches it. Stop the app first.
 
 ## Why not TrueSearch?
@@ -77,9 +85,9 @@ plan](https://www.truenas.com/docs/scale/27/shares/smb/addmanagesmbshares/).
 | Encrypted datasets | yes, slowly | no | yes |
 | Needs a cloud account or licence | no | yes | no |
 | File limit (Community Edition) | none | 1 million, or 10 million with Connect Plus | none built in; 2 million tested |
-| Search inside files | no | yes | no |
+| Search inside files | no | yes | optional, per share |
 | Choose which shares | n/a | no, all of them | yes |
-| TrueNAS version | any | 27 and later | 25.10 |
+| TrueNAS version | any | 27 and later | 25.10 and 27.0 |
 | Find one file in 1.37 M files | ~18 min (full walk) | not measured here | 0.54 s |
 
 ## What Finder can search
@@ -89,13 +97,17 @@ plan](https://www.truenas.com/docs/scale/27/shares/smb/addmanagesmbshares/).
 | A name, or the start of any word in it (`clip` finds `MyTikTokClip.mov`, `cafe` finds `Café`) | yes |
 | Kind: folder, movie, image, PDF, audio, ... | yes |
 | Size greater or less than | yes |
-| Date ("last 7 days", "after ...") | **no**. The Mac sends `>=`, which Samba's query parser does not know. This needs a change in Samba. |
+| Finder tags | yes |
+| Text inside PDF, Office and text files | yes, for shares set up with `--contents` |
+| Date changed or created, within a period | yes |
+| Date "before" or "after" a day | **not yet**, see below |
 | Middle of a word (`tok` for `TikTok` works, `ikto` does not) | no |
-| File contents, Finder tags | no |
 
+- **Dates.** A Mac sends some date searches as a range, which works, and some as a comparison (`>`, `<`, `>=`). Samba does
+  not understand the date in a comparison: `>=` finds nothing, and `>` or `<` is ignored, so files of any date appear. A
+  fix for Samba is written; TrueNAS would have to include it.
 - Finder gets at most 250 results. Folders come first, then short names, then shallow paths.
-- After the app restarts (an update, or a NAS restart), a connected Mac's first search on each share comes back empty, and
-  macOS then answers "nothing" by itself for up to about a minute. Wait and search again.
+- While the app updates, a search waits until the index is back, usually well under a minute.
 
 ## How it works
 
@@ -108,7 +120,8 @@ TrueNAS ships Samba with a Spotlight service that is switched off. This project 
 
 | Part | Role |
 |---|---|
-| Elasticsearch | Holds the index: names, paths, sizes, dates and types. |
+| Gateway | A tiny app of its own that Samba talks to. It keeps the connections open while the index restarts, and lets only searches through. |
+| Elasticsearch | Holds the index: names, paths, sizes, dates, types, tags and, if you want, texts. |
 | Indexer | [fs2es-indexer](https://github.com/Ellerhold/fs2es-indexer) at a pinned commit plus the patches in `indexer/patches`. Scans the shares, then follows every change. SSD and hard disk pools each get their own. |
 | `finder-search` | The installer and health check. Uses only TrueNAS's own API (`midclt`) and Python's standard library. |
 
@@ -152,8 +165,7 @@ Measured on one TrueNAS 25.10 system with five shares (December 2026, before ver
 cd /mnt/POOL/finder-search && sudo git pull && sudo ./finder-search setup
 ```
 
-After a TrueNAS update, run `doctor`. If a release changes the index layout, the index is rebuilt and search is incomplete
-until the scan ends; the release notes say so.
+After a TrueNAS update, run `doctor`. Coming from 0.1: tags, contents and creation dates appear after the next full scan.
 
 ## Development
 

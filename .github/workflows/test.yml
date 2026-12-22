@@ -20,7 +20,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - run: chmod 600 indexer/gateway.py indexer/VERSION   # like a clone on a dataset with private permissions
       - run: docker build -t local/finder-search-indexer:test indexer
+      - run: docker run --rm --user 65534:65534 --entrypoint python local/finder-search-indexer:test -c "open('/opt/gateway.py').read()"
       - run: docker build -t local/finder-search-samba:test samba
       - run: sudo python3 tests/live_updates_test.py --image local/finder-search-indexer:test --samba-image local/finder-search-samba:test --scratch /home/runner/fs-scratch
   publish:

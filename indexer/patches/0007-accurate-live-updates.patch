@@ -208,7 +208,7 @@ index 7647377..de3ee0d 100644
 +        changes += self.indexer.sync_paths(pending, trees)
          return changes
 diff --git a/lib/Fs2EsIndexer.py b/lib/Fs2EsIndexer.py
-index d02f394..b43bbd1 100644
+index d02f394..da3d534 100644
 --- a/lib/Fs2EsIndexer.py
 +++ b/lib/Fs2EsIndexer.py
 @@ -59,6 +59,16 @@ class Fs2EsIndexer(object):
@@ -292,16 +292,16 @@ index d02f394..b43bbd1 100644
      def elasticsearch_bulk_action(self, documents):
          """ Imports documents into elasticsearch or deletes documents from there """
  
-@@ -211,7 +278,7 @@ class Fs2EsIndexer(object):
-             # finder-search patch: one bad document must not stop the whole run. Log it and go on.
-             ok, errors = elasticsearch.helpers.bulk(
+@@ -213,6 +280,8 @@ class Fs2EsIndexer(object):
                  self.elasticsearch, documents, index=self.elasticsearch_index,
--                raise_on_error=False, raise_on_exception=False
-+                raise_on_error=False, raise_on_exception=False, ignore_status=[404]
+                 raise_on_error=False, raise_on_exception=False
              )
++            # Deleting a document that is not there is fine (a temporary file that came and went)
++            errors = [error for error in errors if error.get('delete', {}).get('status') != 404]
              for error in errors[:max(0, 20 - self.failed_documents)]:
                  self.logger.error('Document failed: %s' % json.dumps(error, default=str)[:1000])
-@@ -343,22 +410,35 @@ class Fs2EsIndexer(object):
+             if len(errors) > 0:
+@@ -343,22 +412,35 @@ class Fs2EsIndexer(object):
      def index_directories(self):
          """ Imports the content of the directories and all of its subdirectories into the elasticsearch index """
  
@@ -342,7 +342,7 @@ index d02f394..b43bbd1 100644
          documents = []
          documents_to_be_indexed = 0
          documents_indexed = 0
-@@ -367,7 +447,7 @@ class Fs2EsIndexer(object):
+@@ -367,7 +449,7 @@ class Fs2EsIndexer(object):
  
          self.logger.info('Starting to index the files and directories ...')
  
@@ -351,7 +351,7 @@ index d02f394..b43bbd1 100644
              self.logger.info('- Starting to index directory "%s" ...' % directory)
  
              for root, dirs, files in os.walk(directory):
-@@ -389,9 +469,12 @@ class Fs2EsIndexer(object):
+@@ -389,9 +471,12 @@ class Fs2EsIndexer(object):
  
                          paths_total += 1
  
@@ -367,7 +367,7 @@ index d02f394..b43bbd1 100644
                              documents.append(document)
                              documents_to_be_indexed += 1
  
-@@ -414,7 +497,7 @@ class Fs2EsIndexer(object):
+@@ -414,7 +499,7 @@ class Fs2EsIndexer(object):
                          except:
                              pass
  
@@ -376,7 +376,7 @@ index d02f394..b43bbd1 100644
  
              self.logger.info('- Indexing of directory "%s" done.' % directory)
  
-@@ -475,9 +558,11 @@ class Fs2EsIndexer(object):
+@@ -475,9 +560,11 @@ class Fs2EsIndexer(object):
                  start_index += self.elasticsearch_bulk_size
                  end_index += self.elasticsearch_bulk_size
  
@@ -389,7 +389,7 @@ index d02f394..b43bbd1 100644
          self.logger.info('Old paths deleted: %s' % self.format_count(old_document_count))
          self.logger.info('Indexing run done after %.2f minutes.' % (max(0, time.time() - start_time) / 60))
          self.logger.info('Elasticsearch import lasted %.2f minutes.' % (max(0, self.duration_elasticsearch) / 60))
-@@ -549,7 +634,7 @@ class Fs2EsIndexer(object):
+@@ -549,7 +636,7 @@ class Fs2EsIndexer(object):
              parent_dir_is_included = False
  
              for directory in self.directories:
@@ -398,7 +398,7 @@ index d02f394..b43bbd1 100644
                      parent_dir_is_included = True
                      break
  
-@@ -614,12 +699,16 @@ class Fs2EsIndexer(object):
+@@ -614,12 +701,16 @@ class Fs2EsIndexer(object):
  
          while True:
              if changes_watcher_active:
@@ -417,7 +417,7 @@ index d02f394..b43bbd1 100644
              self.index_directories()
  
      def search(self, search_path: str, search_term=None, search_filename=None, verbose: bool = False):
-@@ -693,7 +782,10 @@ class Fs2EsIndexer(object):
+@@ -693,7 +784,10 @@ class Fs2EsIndexer(object):
                  query={
                      "match_all": {}
                  },
@@ -429,7 +429,7 @@ index d02f394..b43bbd1 100644
                  size=self.elasticsearch_bulk_size,
                  scroll='1m'
              )
-@@ -712,7 +804,12 @@ class Fs2EsIndexer(object):
+@@ -712,7 +806,12 @@ class Fs2EsIndexer(object):
  
          while len(resp['hits']['hits']) > 0:
              for document in resp['hits']['hits']:
@@ -443,7 +443,7 @@ index d02f394..b43bbd1 100644
  
              self.logger.debug('- Calling es.scroll() with ID "%s"' % resp['_scroll_id'])
  
-@@ -811,7 +908,7 @@ class Fs2EsIndexer(object):
+@@ -811,7 +910,7 @@ class Fs2EsIndexer(object):
  
          self.logger.debug('*- Import ES doc for "%s"' % path)
  
@@ -452,7 +452,7 @@ index d02f394..b43bbd1 100644
  
          self.elasticsearch.index(
              index=self.elasticsearch_index,
-@@ -851,19 +948,73 @@ class Fs2EsIndexer(object):
+@@ -851,19 +950,73 @@ class Fs2EsIndexer(object):
          return 1
  
      def rename_path_in_elasticsearch(self, source_path: str, target_path: str) -> int:

@@ -5,16 +5,17 @@
   apply     back up, set the chosen shares to purpose LEGACY_SHARE with 'spotlight = yes' (SMB reload only),
             then set the global Spotlight settings (ONE SMB restart: every Mac mount blips and reconnects)
   verify    check the running config; exit 1 if anything is missing (run after every TrueNAS update)
-  rollback  restore the global settings and every share from the backup taken by 'apply'
+  rollback  restore every share from the backup taken by 'apply' and remove our global lines
 
 Why LEGACY_SHARE: in TrueNAS 25.10 it is the only purpose with a per-share extra-settings field. For the
 DEFAULT/MULTIPROTOCOL purposes the generated share config is identical apart from 'spotlight = yes' and two
 explicit Samba defaults (guest ok = no, nt acl support = yes); MULTIPROTOCOL's oplock settings are carried in the
 extra settings. Shares not listed keep 'spotlight = no' (Samba's default).
 
-Config: SHARES (space-separated share names), FS_MAX_RESULTS, FS_ES_INDEX, FS_STATE_DIR.
+Normally run through ./finder-search (enable, disable, doctor).
+Config: SHARES (space-separated share names), FS_HOME, FS_MAX_RESULTS, FS_ES_INDEX, FS_STATE_DIR.
 """
-import copy, json, os, subprocess, sys, time
+import json, os, subprocess, sys, time
 
 SHARES = os.environ.get('SHARES', '').split()
 STATE = os.environ.get('FS_STATE_DIR', os.path.join(os.environ.get('FS_HOME', '/mnt/POOL/Apps/finder-search'), 'cutover'))
@@ -65,10 +66,13 @@ def strip_ours(text):
 def legacy_options(share):
     o = share['options']
     aux = ['spotlight = yes']
+    if share['purpose'] == 'LEGACY_SHARE':       # keep everything, only add our line
+        lines = [l for l in (o.get('auxsmbconf') or '').splitlines() if l.split('=')[0].strip().lower() != 'spotlight']
+        return {**o, 'auxsmbconf': '\n'.join(lines + aux).strip()}
     if share['purpose'] == 'MULTIPROTOCOL_SHARE':
         aux = ['oplocks = no', 'level2 oplocks = no'] + aux
     elif share['purpose'] != 'DEFAULT_SHARE':
-        raise SystemExit(f"{share['name']}: purpose {share['purpose']} is not supported (only DEFAULT/MULTIPROTOCOL)")
+        raise SystemExit(f"{share['name']}: purpose {share['purpose']} is not supported (only DEFAULT, MULTIPROTOCOL and LEGACY)")
     return {'recyclebin': False, 'path_suffix': None, 'hostsallow': o.get('hostsallow', []),
             'hostsdeny': o.get('hostsdeny', []), 'home': False, 'timemachine': False, 'timemachine_quota': 0,
             'guestok': False, 'streams': True, 'durablehandle': True, 'shadowcopy': True, 'fsrvp': False,
@@ -91,47 +95,75 @@ def testparm_global(param):
     return p.stdout.strip()
 
 
-def plan():
-    cfg = midclt('smb.config')
-    byname = shares_by_name()
-    print('global smb_options after apply:\n  ' + (strip_ours(cfg['smb_options']) + '\n' + '\n'.join(GLOBAL_LINES)).strip().replace('\n', '\n  '))
-    for n in SHARES:
-        s = byname[n]
-        if s['purpose'] == 'LEGACY_SHARE' and 'spotlight = yes' in s['options'].get('auxsmbconf', ''):
-            print(f'share {n}: already set')
-            continue
-        print(f"share {n}: {s['purpose']} -> LEGACY_SHARE, extra settings: {legacy_options(s)['auxsmbconf']!r}")
-    others = sorted(set(byname) - set(SHARES))
-    print('unchanged (search stays off):', ', '.join(others))
+def is_set(share):
+    lines = [l.replace(' ', '').lower() for l in (share['options'].get('auxsmbconf') or '').splitlines()]
+    return share['purpose'] == 'LEGACY_SHARE' and 'spotlight=yes' in lines
 
 
-def apply():
+def wanted_global(current):
+    return (strip_ours(current) + '\n' + '\n'.join(GLOBAL_LINES)).strip()
+
+
+def check_version():
+    version = midclt('system.info')['version']
+    if not version.startswith('25.10') and os.environ.get('FS_ALLOW_UNTESTED') != '1':
+        raise SystemExit(f'TrueNAS {version}: only 25.10 is tested. Set FS_ALLOW_UNTESTED=1 to try anyway.')
+
+
+def selected(byname):
     if not SHARES:
         raise SystemExit('SHARES is empty')
-    os.makedirs(STATE, exist_ok=True)
-    cfg = midclt('smb.config')
-    byname = shares_by_name()
     missing = [n for n in SHARES if n not in byname]
     if missing:
         raise SystemExit(f'unknown shares: {missing}')
-    backup = {'taken': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'smb_options': cfg['smb_options'],
-              'shares': {n: {'id': byname[n]['id'], 'purpose': byname[n]['purpose'], 'options': byname[n]['options']}
-                         for n in SHARES}}
-    if not os.path.exists(BACKUP):          # keep the first, pre-cut-over backup
-        json.dump(backup, open(BACKUP, 'w'), indent=1)
-    json.dump(backup, open(os.path.join(STATE, f"backup-{backup['taken']}.json"), 'w'), indent=1)
-    for n in SHARES:                         # SMB reload only; Spotlight service still off globally
-        s = byname[n]
-        if s['purpose'] == 'LEGACY_SHARE' and 'spotlight = yes' in s['options'].get('auxsmbconf', ''):
-            print(f'share {n}: already set')
+    return [byname[n] for n in SHARES]
+
+
+def plan():
+    cfg = midclt('smb.config')
+    byname = shares_by_name()
+    shares = selected(byname)
+    new = wanted_global(cfg['smb_options'])
+    if new == (cfg['smb_options'] or '').strip():
+        print('global SMB settings: already set (no SMB restart)')
+    else:
+        print('global SMB settings after this (one SMB restart):\n  ' + new.replace('\n', '\n  '))
+    for s in shares:
+        if is_set(s):
+            print(f"share {s['name']}: already set")
+        else:
+            print(f"share {s['name']}: {s['purpose']} -> LEGACY_SHARE, extra settings: {legacy_options(s)['auxsmbconf']!r}")
+    print('unchanged shares:', ', '.join(sorted(set(byname) - set(SHARES))) or 'none')
+
+
+def apply():
+    check_version()
+    os.makedirs(STATE, exist_ok=True)
+    cfg = midclt('smb.config')
+    shares = selected(shares_by_name())
+    changes = {s['name']: legacy_options(s) for s in shares if not is_set(s)}      # also validates every purpose first
+    # The backup keeps each share as it was before its FIRST change; later runs only add shares
+    backup = json.load(open(BACKUP)) if os.path.exists(BACKUP) else {
+        'taken': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'smb_options': cfg['smb_options'], 'shares': {}}
+    for s in shares:
+        if s['name'] in changes:
+            backup['shares'].setdefault(s['name'], {'id': s['id'], 'purpose': s['purpose'], 'options': s['options']})
+    with open(BACKUP + '.new', 'w') as f:
+        json.dump(backup, f, indent=1)
+    os.replace(BACKUP + '.new', BACKUP)
+    for s in shares:                         # SMB reload only
+        if s['name'] not in changes:
+            print(f"share {s['name']}: already set")
             continue
-        midclt('sharing.smb.update', str(s['id']), json.dumps({'purpose': 'LEGACY_SHARE', 'options': legacy_options(s)}))
-        print(f'share {n}: set')
-    t = time.time()
-    new = (strip_ours(cfg['smb_options']) + '\n' + '\n'.join(GLOBAL_LINES)).strip()
-    print('global: applying (SMB restart) at', time.strftime('%H:%M:%SZ', time.gmtime()), flush=True)
-    midclt('smb.update', json.dumps({'smb_options': new}))
-    print(f'global: applied in {time.time() - t:.1f}s at', time.strftime('%H:%M:%SZ', time.gmtime()))
+        midclt('sharing.smb.update', str(s['id']), json.dumps({'purpose': 'LEGACY_SHARE', 'options': changes[s['name']]}))
+        print(f"share {s['name']}: set")
+    new = wanted_global(cfg['smb_options'])
+    if new == (cfg['smb_options'] or '').strip():
+        print('global: already set, no SMB restart')
+    else:
+        t = time.time()
+        midclt('smb.update', json.dumps({'smb_options': new}))
+        print(f'global: applied, SMB restarted in {time.time() - t:.1f}s')
     return verify()
 
 
@@ -155,13 +187,23 @@ def verify():
 
 
 def rollback():
+    if not os.path.exists(BACKUP):
+        raise SystemExit(f'no backup at {BACKUP}')
     b = json.load(open(BACKUP))
+    current = {s['id']: s for s in midclt('sharing.smb.query')}
     for n, s in b['shares'].items():
+        if s['id'] not in current:
+            print(f'share {n}: deleted since, skipped')
+            continue
         midclt('sharing.smb.update', str(s['id']), json.dumps({'purpose': s['purpose'], 'options': s['options']}))
-        print(f'share {n}: restored to {s["purpose"]}')
-    print('global: restoring (SMB restart) at', time.strftime('%H:%M:%SZ', time.gmtime()), flush=True)
-    midclt('smb.update', json.dumps({'smb_options': b['smb_options']}))
-    print('rolled back at', time.strftime('%H:%M:%SZ', time.gmtime()))
+        print(f"share {n}: restored to {s['purpose']}")
+    # Remove only our own lines, so SMB options that were changed since the backup stay
+    options = midclt('smb.config')['smb_options'] or ''
+    if strip_ours(options) != options.strip():
+        midclt('smb.update', json.dumps({'smb_options': strip_ours(options)}))
+        print('global: search settings removed (SMB restarted)')
+    os.replace(BACKUP, BACKUP + time.strftime('.restored-%Y%m%dT%H%M%SZ', time.gmtime()))
+    return 0
 
 
 if __name__ == '__main__':

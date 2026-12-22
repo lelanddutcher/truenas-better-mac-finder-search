@@ -12,13 +12,14 @@ ap = argparse.ArgumentParser()
 ap.add_argument('--image', required=True)
 ap.add_argument('--scratch', required=True, help='an empty or missing directory; removed at the end')
 ap.add_argument('--port', type=int, default=19200)
+ap.add_argument('--samba-image', help='also ask a real Samba the questions Finder asks (image built from samba/)')
 a = ap.parse_args()
 HERE = os.path.dirname(os.path.abspath(__file__))
 S = os.path.abspath(a.scratch)
 if os.path.exists(S) and os.listdir(S):
     sys.exit(f'{S} is not empty')
 A, B, C, OUT = S + '/share-a', S + '/share-b', S + '/share-c', S + '/outside'   # A, B, OUT: one filesystem
-NET, ES_C, IX_C = (f'fs-test-{x}-{a.port}' for x in ('net', 'es', 'indexer'))
+NET, ES_C, IX_C, SMB_C = (f'fs-test-{x}-{a.port}' for x in ('net', 'es', 'indexer', 'samba'))
 URL = f'http://127.0.0.1:{a.port}'
 failed = []
 
@@ -79,6 +80,13 @@ def start_indexer(*args):
        '-v', f'{S}:{S}:ro,rslave', a.image, *args)
 
 
+def finder(query):
+    """The file names Samba's Spotlight service answers with, as an administrator of the test server"""
+    p = subprocess.run(['docker', 'exec', SMB_C, 'mdsearch', '-U', 'fsadmin%test-only', 'localhost', 'share-a', query],
+                       capture_output=True, text=True)
+    return sorted(line.rsplit('/', 1)[-1] for line in p.stdout.splitlines() if line.strip()) or p.stderr[-200:]
+
+
 def logs():
     return sh('docker', 'logs', IX_C, check=False)
 
@@ -124,6 +132,27 @@ try:
     write(A + '/Café 🎁 "quoted".txt'); os.makedirs(A + '/x/y/z'); write(A + '/x/y/z/deep.txt')
     until('unusual names and nested new folders', same)
 
+    if a.samba_image:
+        for name, size in (('Trip Lisbon.mov', 5000), ('Trip notes.txt', 10), ('iPhone15Pro.jpg', 9000), ('MyTikTokClip.mp4', 1)):
+            write(f'{A}/{name}', b'x' * size)
+        os.makedirs(A + '/Trip')
+        until('files for the Samba test are indexed', same)
+        sh('docker', 'run', '-d', '--name', SMB_C, '--network', NET, '-v', f'{S}:{S}:ro',
+           '-v', f'{HERE}/../config/elasticsearch_mappings.json:/etc/samba/fs-mappings.json:ro',
+           '-e', f'SHARES=share-a:{A}:nfs4', '-e', 'SMB_USER=tester', '-e', 'SMB_PASS=test-only', '-e', f'ES_HOST={ES_C}',
+           '-e', 'ES_INDEX=files-*', '-e', 'ES_MAX_RESULTS=250', '-e', 'ES_MAPPINGS=/etc/samba/fs-mappings.json',
+           '-e', 'ES_DEFAULT_FIELDS="file.filename", "file.filename.fulltext", "file.filename.chunks"', a.samba_image)
+        for name, query, want in (
+                ('exact name', 'kMDItemFSName=="Trip notes.txt"', ['Trip notes.txt']),
+                ('starts with', 'kMDItemFSName=="trip*"', ['Trip', 'Trip Lisbon.mov', 'Trip notes.txt']),
+                ('part of a CamelCase name', 'kMDItemFSName=="clip*"', ['MyTikTokClip.mp4', 'clip final.mov']),
+                ('letters next to digits', 'kMDItemFSName=="pro*"', ['iPhone15Pro.jpg']),
+                ('kind folder', 'kMDItemContentTypeTree=="public.folder"&&kMDItemFSName=="trip*"', ['Trip']),
+                ('kind movie', 'kMDItemContentTypeTree=="public.movie"&&kMDItemFSName=="trip*"', ['Trip Lisbon.mov']),
+                ('kind image', 'kMDItemContentTypeTree=="public.image"&&kMDItemFSName=="iphone*"', ['iPhone15Pro.jpg']),
+                ('size', 'kMDItemFSSize>"4000"&&kMDItemFSName=="trip*"', ['Trip Lisbon.mov'])):
+            until('Samba answers: ' + name, lambda: True if finder(query) == want else finder(query), 10)
+
     # A burst of 6,000 files while a folder rename keeps the indexer busy: no event may be lost
     os.makedirs(A + '/burst')
     for n in range(6000):
@@ -157,9 +186,11 @@ try:
     until('scan state names the skipped share',
           lambda: es('/files-test/_mapping')['files-test']['mappings']['_meta'].get('skipped_directories') == [B])
     if failed:
+        if a.samba_image:
+            print(sh('docker', 'logs', '--tail', '40', SMB_C, check=False))
         print(logs()[-3000:])
 finally:
-    sh('docker', 'rm', '-f', IX_C, ES_C, check=False)
+    sh('docker', 'rm', '-f', IX_C, ES_C, SMB_C, check=False)
     sh('docker', 'network', 'rm', NET, check=False)
     sh('umount', C, check=False)
     if not os.path.ismount(C):

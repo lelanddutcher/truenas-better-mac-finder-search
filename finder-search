@@ -1,0 +1,467 @@
+#!/usr/bin/env python3
+"""finder-search: fast Mac Finder search for TrueNAS SMB shares. Run on the NAS as root.
+
+  setup    choose shares, build the settings, install the TrueNAS app and start indexing (SMB is not touched)
+  doctor   check everything: app, index, share paths, freshness, SMB settings; exit 1 on a problem
+  enable   switch search on in TrueNAS's own SMB service for the chosen shares (ONE SMB restart)
+  disable  switch it off again and restore every share's settings (ONE SMB restart)
+  sync     re-read the share paths from TrueNAS (after a share moved) and update the app
+  uninstall  disable, remove the app and its scheduled check; the data folder stays
+
+Python standard library only. Settings live in HOME/settings.json; nothing else needs editing.
+"""
+import argparse, importlib.util, json, os, random, shutil, subprocess, sys, time, urllib.error, urllib.request
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+VERSION = open(os.path.join(HERE, 'indexer/VERSION')).read().strip()
+IMAGE = 'ghcr.io/lelanddutcher/finder-search-indexer'
+ES_IMAGE = 'elasticsearch:9.4.10'
+ES = 'http://127.0.0.1:9200'
+POINTER = '/root/.finder-search-home'      # remembers HOME between runs
+CONFIG_FILES = ('es-index-settings.json', 'es-index-mapping.json', 'elasticsearch_mappings.json')
+EXCLUDE = ['/.zfs/', '/.recycle/', '/.DS_Store', '/._', '/.Spotlight-V100', '/.fseventsd', '/.Trashes', '/.TemporaryItems']
+
+
+def die(text):
+    sys.exit(f'finder-search: {text}')
+
+
+def midclt(*args, job=False):
+    p = subprocess.run(['midclt', 'call', *(['--job'] if job else []), *args], capture_output=True, text=True)
+    if p.returncode:
+        die(f'midclt {args[0]} failed:\n{p.stderr.strip()[-1500:]}')
+    if job:
+        return None
+    try:
+        return json.loads(p.stdout)
+    except ValueError:        # some calls print a bare True or nothing
+        return p.stdout.strip() or None
+
+
+def es(path, body=None, timeout=20):
+    r = urllib.request.Request(ES + path, json.dumps(body).encode() if body is not None else None,
+                               {'Content-Type': 'application/json'})
+    with urllib.request.urlopen(r, timeout=timeout) as f:
+        return json.load(f)
+
+
+def write_json(path, data, mode=0o644):
+    with open(path + '.new', 'w') as f:
+        json.dump(data, f, indent=1)
+    os.chmod(path + '.new', mode)
+    os.replace(path + '.new', path)
+
+
+def dataset_of(path):
+    best = None
+    for d in midclt('pool.dataset.query', '[["type","=","FILESYSTEM"]]', '{"extra":{"properties":["encryption"]}}'):
+        m = d.get('mountpoint')
+        if m and (path == m or path.startswith(m + '/')) and (best is None or len(m) > len(best['mountpoint'])):
+            best = d
+    return best
+
+
+def smb_shares():
+    """Every enabled SMB share, with what decides how it is indexed."""
+    ssd = {}
+    disks = {d['name']: d['type'] for d in midclt('disk.query')}
+    for p in midclt('pool.query'):
+        names = [n for v in (p['topology'] or {}).get('data', []) for n in ([v['disk']] if v.get('disk') else [c['disk'] for c in v['children']])]
+        ssd[p['name']] = bool(names) and all(disks.get(n) == 'SSD' for n in names)
+    shares = {}
+    for s in midclt('sharing.smb.query'):
+        path = s['path'].rstrip('/')
+        why = None
+        if not s['enabled']:
+            why = 'disabled'
+        elif s['purpose'] not in ('DEFAULT_SHARE', 'MULTIPROTOCOL_SHARE', 'LEGACY_SHARE'):
+            why = f"purpose {s['purpose']} cannot carry the search setting"
+        elif not path.startswith('/mnt/'):
+            why = 'not a local path'
+        d = dataset_of(path) if why is None else None
+        shares[s['name']] = {'path': path, 'speed': 'fast' if ssd.get(path.split('/')[2] if path.count('/') > 1 else '') else 'heavy',
+                             'encrypted': bool(d and d['encrypted']), 'locked': bool(d and d.get('locked')), 'unsupported': why}
+    return shares
+
+
+def index_name(s, speed):
+    return s.get('index_names', {}).get(speed, f'files-{speed}')
+
+
+def home_dir(a):
+    home = a.home or (open(POINTER).read().strip() if os.path.exists(POINTER) else None)
+    if not home:
+        die('no installation found. Run setup with --home /mnt/POOL/some/folder')
+    return home.rstrip('/')
+
+
+def load(a):
+    home = home_dir(a)
+    try:
+        s = json.load(open(f'{home}/settings.json'))
+    except FileNotFoundError:
+        die(f'{home}/settings.json is missing. Run setup.')
+    global ES
+    ES = f"http://127.0.0.1:{s.get('port', 9200)}"
+    return s
+
+
+def groups(s):
+    """Shares per indexer. SSD pools and hard disk pools get their own, so that a slow scan never delays the fast one."""
+    out = {}
+    for name, share in s['shares'].items():
+        out.setdefault(share['speed'], []).append(share['path'])
+    # A share inside another share would be scanned twice
+    return {k: sorted(p for p in set(v) if not any(p.startswith(q + '/') for q in v)) for k, v in out.items()}
+
+
+def compose(s):
+    home = s['home']
+    services = {'elasticsearch': {
+        'image': ES_IMAGE,
+        'environment': ['discovery.type=single-node', 'xpack.security.enabled=false', 'xpack.ml.enabled=false',
+                        f"ES_JAVA_OPTS=-Xms{s['memory']} -Xmx{s['memory']}", 'cluster.routing.allocation.disk.threshold_enabled=false'],
+        'ports': [f"127.0.0.1:{s.get('port', 9200)}:9200"],      # Samba cannot log in to Elasticsearch, so only the NAS itself may reach it
+        'networks': ['internal'],
+        'volumes': [f'{home}/es:/usr/share/elasticsearch/data'],
+        'healthcheck': {'test': ['CMD-SHELL', 'curl -sf http://localhost:9200/_cluster/health >/dev/null'], 'interval': '10s', 'retries': 30},
+        'restart': 'unless-stopped'}}
+    for speed in groups(s):
+        services[f'indexer-{speed}'] = {
+            'image': s['image'], 'privileged': True,   # needed to watch a whole filesystem for changes (fanotify)
+            'command': ['daemon'], 'networks': ['internal'], 'restart': 'unless-stopped',
+            'depends_on': {'elasticsearch': {'condition': 'service_healthy'}},
+            'volumes': [f'{home}/config/indexer-{speed}.json:/etc/fs2es-indexer/config.yml:ro',
+                        f'{home}/config/es-index-settings.json:/etc/fs2es-indexer/es-index-settings.json:ro',
+                        f'{home}/config/es-index-mapping.json:/etc/fs2es-indexer/es-index-mapping.json:ro',
+                        '/mnt:/mnt:ro,rslave'],        # read-only; rslave: datasets unlocked later appear too
+            **({'pull_policy': 'never'} if s['image'].startswith('local/') else {}),
+            **({'cpus': 0.5} if speed == 'heavy' else {})}
+    return {'networks': {'internal': {'driver': 'bridge'}}, 'services': services}
+
+
+def indexer_config(s, speed, paths):
+    c = {'directories': paths, 'exclusions': {'partial_paths': EXCLUDE + s.get('exclude', [])},
+         'elasticsearch': {'url': 'http://elasticsearch:9200', 'index': index_name(s, speed), 'bulk_size': 5000,
+                           'index_mapping': '/etc/fs2es-indexer/es-index-mapping.json',
+                           'index_settings': '/etc/fs2es-indexer/es-index-settings.json', 'index_file_dates': True},
+         'use_fanotify': True, 'daemon_initial_index': speed == 'fast', 'wait_time': '6h' if speed == 'fast' else '7d'}
+    if speed == 'heavy' and s.get('quiet_hours_utc'):
+        c['rescan_window_utc'] = s['quiet_hours_utc']
+    return c
+
+
+def cutover(s):
+    os.environ.update(FS_HOME=s['home'], FS_STATE_DIR=f"{s['home']}/cutover", SHARES='')
+    spec = importlib.util.spec_from_file_location('cutover', os.path.join(HERE, 'cutover/cutover.py'))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    m.SHARES = list(s['shares'])
+    return m
+
+
+def deploy(s):
+    home = s['home']
+    for d in ('config', 'cutover', 'es'):
+        os.makedirs(f'{home}/{d}', exist_ok=True)
+    os.chown(f'{home}/es', 1000, 0)
+    os.chmod(f'{home}/es', 0o700)              # the index holds every file name, also from encrypted datasets
+    for f in CONFIG_FILES:
+        shutil.copyfile(f'{HERE}/config/{f}', f'{home}/config/{f}')
+    for speed, paths in groups(s).items():
+        write_json(f'{home}/config/indexer-{speed}.json', indexer_config(s, speed, paths))
+    write_json(f'{home}/settings.json', s, 0o600)
+    if s['app'] == 'finder-search':
+        with open(POINTER, 'w') as f:
+            f.write(home + '\n')
+    text = json.dumps(compose(s), indent=1)
+    if midclt('app.query', json.dumps([['name', '=', s['app']]])):
+        print(f"updating app {s['app']} ...", flush=True)
+        midclt('app.update', s['app'], json.dumps({'custom_compose_config_string': text}), job=True)
+        # app.update keeps a container whose compose entry did not change, but its config file may have
+        for speed in groups(s):
+            subprocess.run(['docker', 'restart', f"ix-{s['app']}-indexer-{speed}-1"], capture_output=True)
+    else:
+        print(f"installing app {s['app']} (downloads about 1 GB) ...", flush=True)
+        midclt('app.create', json.dumps({'custom_app': True, 'app_name': s['app'], 'custom_compose_config_string': text}), job=True)
+
+
+def cron(s, on):
+    for j in midclt('cronjob.query', json.dumps([['description', '=', f"{s['app']} doctor"]])):
+        midclt('cronjob.delete', str(j['id']))
+    if on:
+        midclt('cronjob.create', json.dumps({
+            'description': f"{s['app']} doctor", 'user': 'root', 'enabled': True, 'stdout': False, 'stderr': False,
+            'command': f"python3 {HERE}/finder-search doctor --quiet --home {s['home']}",
+            'schedule': {'minute': '15', 'hour': '6', 'dom': '*', 'month': '*', 'dow': '*'}}))
+
+
+def ask(question, default):
+    if not sys.stdin.isatty():
+        return default
+    return input(f'{question} [{default}]: ').strip() or default
+
+
+def setup(a):
+    m = cutover({'home': a.home or '/nonexistent', 'shares': {}})
+    m.check_version()
+    if 'HAVE_SPOTLIGHT_BACKEND_ES' not in subprocess.run(['smbd', '-b'], capture_output=True, text=True).stdout:
+        die('this TrueNAS build of Samba has no Elasticsearch search support')
+    if not midclt('docker.config').get('pool'):
+        die('choose a pool for Apps first (Apps > Configuration > Choose Pool)')
+    found = smb_shares()
+    usable = {n: x for n, x in found.items() if not x['unsupported']}
+    w = max(map(len, found), default=5) + 2
+    print(f"{'share':<{w}}{'disks':<7}{'encrypted':<11}path")
+    for n, x in sorted(found.items()):
+        note = f"   (skipped: {x['unsupported']})" if x['unsupported'] else '   (LOCKED now)' if x['locked'] else ''
+        print(f"{n:<{w}}{'SSD' if x['speed'] == 'fast' else 'HDD':<7}{'yes' if x['encrypted'] else 'no':<11}{x['path']}{note}")
+    if not usable:
+        die('no usable SMB share')
+    old = json.load(open(f'{a.home}/settings.json')) if a.home and os.path.exists(f'{a.home}/settings.json') else {}
+    names = (a.shares or ask('\nShares to search, comma separated', ','.join(old.get('shares', usable)))).split(',')
+    names = [n.strip() for n in names if n.strip()]
+    bad = [n for n in names if n not in usable]
+    if bad:
+        die(f'cannot index: {", ".join(bad)}')
+    home = (a.home or ask('Folder for the index, on an SSD pool if you have one', f'{HERE}/data' if HERE.startswith('/mnt/') else '')).rstrip('/')
+    if not home.startswith('/mnt/') or home.count('/') < 3:
+        die('--home must be a folder inside a pool, for example /mnt/tank/finder-search')
+    if any(home == usable[n]['path'] or home.startswith(usable[n]['path'] + '/') for n in names):
+        die('--home must not be inside an indexed share')
+    parent = home
+    while not os.path.isdir(parent):
+        parent = os.path.dirname(parent)
+    store = dataset_of(parent)
+    if any(usable[n]['encrypted'] for n in names) and not (store and store['encrypted']):
+        print('\nNOTE: the index holds the file names of your encrypted shares, and its folder is not encrypted.\n'
+              '      Someone with the disks could read those names (not the contents).')
+        if not a.yes and ask('Go on anyway? yes/no', 'no') != 'yes':
+            die('stopped. Use --home on an encrypted dataset, or pass --yes.')
+    s = {**old, 'version': VERSION, 'home': home, 'app': a.app or old.get('app', 'finder-search'), 'port': a.port or old.get('port', 9200), 'memory': a.memory or old.get('memory', '2g'),
+         'image': a.image or f'{IMAGE}:{VERSION}', 'quiet_hours_utc': a.quiet_hours_utc or old.get('quiet_hours_utc'),
+         'exclude': old.get('exclude', []), 'enabled': old.get('enabled', False),
+         'shares': {n: {'path': usable[n]['path'], 'speed': usable[n]['speed']} for n in names}}
+    if a.build:
+        s['image'] = f'local/finder-search-indexer:{VERSION}'
+        print('building the indexer image ...', flush=True)
+        if subprocess.run(['docker', 'build', '-q', '-t', s['image'], f'{HERE}/indexer']).returncode:
+            die('image build failed')
+    if a.dry_run:
+        print(json.dumps({'settings': s, 'compose': compose(s)}, indent=1))
+        return 0
+    os.makedirs(home, exist_ok=True)
+    deploy(s)
+    cron(s, True)
+    if not (midclt('user.query', '[["username","=","root"]]')[0].get('email') and midclt('mail.config').get('outgoingserver')):
+        print('NOTE: a daily check runs at 06:15 and e-mails problems to the root user. No e-mail is set up on this NAS;\n'
+              '      set one in the TrueNAS settings (e-mail, and the root user), or run doctor now and then.')
+    when = f"during {s['quiet_hours_utc']} UTC" if s['quiet_hours_utc'] else 'now'
+    print(f'\nInstalled. Indexing starts now; hard disk shares are scanned {when}.\n'
+          'Your SMB shares are unchanged. Next:\n  ./finder-search doctor    until it says everything is OK\n'
+          '  ./finder-search enable    switches search on (your Macs lose their connection for a few seconds)')
+    return 0
+
+
+def sample_index(path, size):
+    r = es('/files-*/_search', {'size': size, '_source': ['path.real', 'file.filesize', 'file.is_dir'], 'query': {'function_score': {
+        'query': {'prefix': {'path.real': path + '/'}}, 'boost_mode': 'replace',
+        'random_score': {'seed': random.randrange(10**6), 'field': '_seq_no'}}}})
+    gone = wrong = 0
+    for h in r['hits']['hits']:
+        d = h['_source']
+        try:
+            st = os.lstat(d['path']['real'].encode('utf-8', 'surrogateescape'))
+            wrong += not d['file'].get('is_dir') and d['file'].get('filesize') != st.st_size
+        except FileNotFoundError:
+            gone += '�' not in d['path']['real']
+    return len(r['hits']['hits']), gone, wrong
+
+
+def doctor(a):
+    s = load(a)
+    problems = []
+    say = (lambda t: None) if a.quiet else (lambda t: print(t, flush=True))
+
+    def check(ok, good, bad):
+        say(f"{'OK      ' if ok else 'PROBLEM '}{good if ok else bad}")
+        if not ok:
+            problems.append(bad)
+        return ok
+
+    waiting = []
+    app = midclt('app.query', json.dumps([['name', '=', s['app']]]))
+    check(app and app[0]['state'] == 'RUNNING', 'app is running', f"app {s['app']} is {app[0]['state'] if app else 'not installed'}")
+    now = {n: x for n, x in smb_shares().items()}
+    for n, x in s['shares'].items():
+        if n not in now:
+            check(False, '', f'share {n} no longer exists. Run: finder-search setup')
+        elif now[n]['path'] != x['path']:
+            check(False, '', f"share {n} moved from {x['path']} to {now[n]['path']}, so its search finds nothing. Run: finder-search sync")
+        elif now[n]['locked']:
+            say(f'WAITING share {n} is on a locked dataset')
+            waiting.append(n)
+    new = sorted(n for n, x in now.items() if n not in s['shares'] and not x['unsupported'])
+    if new:
+        say(f"note    not searched: {', '.join(new)} (add with: finder-search setup)")
+
+    try:
+        es('/_cluster/health')
+        up = True
+    except Exception as e:
+        up = check(False, '', f'the index does not answer: {e}')
+    if up:
+        for speed in groups(s):
+            try:
+                meta = next(iter(es(f'/{index_name(s, speed)}/_mapping').values()))['mappings'].get('_meta', {})
+            except urllib.error.HTTPError:
+                meta = {}
+            last, limit = meta.get('last_full_scan'), 1.5 if speed == 'fast' else 9
+            if not last:
+                say(f'WAITING the first scan of the {speed} shares is not finished')
+                waiting.append(speed)
+                continue
+            age = (time.time() - last) / 86400
+            check(age < limit, f'{speed} shares: last full scan {age:.1f} days ago', f'{speed} shares: last full scan was {age:.1f} days ago')
+            skipped = [d for d in meta.get('skipped_directories', []) if d in groups(s)[speed]]
+            check(not skipped, f'{speed} shares: the scan reached every share', f"the last scan could not read {', '.join(skipped)}")
+        for n, x in s['shares'].items():
+            if n in waiting or now.get(n, {}).get('path') != x['path'] or x['speed'] in waiting:
+                continue
+            count = es('/files-*/_count', {'query': {'prefix': {'path.real': x['path'] + '/'}}})['count']
+            if not check(count > 0 or not os.listdir(x['path']), f'share {n}: {count:,} entries', f'share {n}: nothing is indexed'):
+                continue
+            total, gone, wrong = sample_index(x['path'], 200)
+            check(gone + wrong <= max(3, total * 0.03), f'share {n}: {total} random entries checked, {gone} gone, {wrong} with an old size',
+                  f'share {n} is out of date: of {total} random entries {gone} are gone and {wrong} have an old size')
+            if a.probe:
+                probe = f"{x['path']}/finder-search-probe-{int(time.time())}.txt"
+                query = {'query': {'term': {'path.real': probe}}}
+                steps = {}
+                try:
+                    for step, want in (('new', 1), ('deleted', 0)):
+                        if want:
+                            with open(probe, 'w') as f:
+                                f.write('test')
+                        else:
+                            os.remove(probe)
+                        t = time.time()
+                        while time.time() - t < 30 and es('/files-*/_count', query)['count'] != want:
+                            time.sleep(0.5)
+                        steps[step] = time.time() - t
+                finally:
+                    if os.path.exists(probe):
+                        os.remove(probe)
+                check(max(steps.values()) < 30, f"share {n}: a new file is found after {steps['new']:.0f} s and a deleted one is gone after {steps['deleted']:.0f} s",
+                      f'share {n}: changes do not reach the index')
+    if s.get('enabled'):
+        m = cutover(s)
+        want = m.wanted_global(midclt('smb.config')['smb_options'])
+        live = {'rpc_server:mdssvc': 'embedded', 'spotlight backend': 'elasticsearch'}
+        ok = want == (midclt('smb.config')['smb_options'] or '').strip() and all(m.testparm_global(k).lower() == v for k, v in live.items())
+        check(ok, 'TrueNAS SMB service: search is on', 'TrueNAS SMB service: the search settings are missing or old. Run: finder-search enable')
+        off = [n for n in s['shares'] if n in now and m.testparm_share(n).lower() != 'yes']
+        check(not off, 'search is on for every chosen share', f"search is off for: {', '.join(off)}. Run: finder-search enable")
+    else:
+        say('note    search is not switched on yet (finder-search enable)')
+    if problems and a.quiet:      # TrueNAS e-mails this to the root user's address
+        print('finder-search found a problem:\n- ' + '\n- '.join(problems))
+    say('\n' + (f'{len(problems)} problem(s)' if problems else 'Not finished yet; run doctor again later' if waiting else 'Everything is OK'))
+    return 1 if problems else 2 if waiting and not a.quiet else 0
+
+
+def enable(a):
+    s = load(a)
+    m = cutover(s)
+    m.plan()
+    if a.dry_run:
+        return 0
+    for n, x in s['shares'].items():
+        if not es('/files-*/_count', {'query': {'prefix': {'path.real': x['path'] + '/'}}})['count'] and os.listdir(x['path']):
+            die(f'share {n} is not indexed yet. Run doctor.')
+    if not a.yes and ask('\nApply? Every SMB client reconnects if the service restarts. yes/no', 'no') != 'yes':
+        die('stopped, nothing changed')
+    rc = m.apply()
+    s['enabled'] = rc == 0
+    write_json(f"{s['home']}/settings.json", s, 0o600)
+    if rc == 0:
+        print('\nOn each Mac: eject the share and connect again, once. In Finder, search with the share\'s name chosen, not "This Mac".')
+    return rc
+
+
+def disable(a):
+    s = load(a)
+    if not a.yes and ask('Switch search off and restore the share settings? yes/no', 'no') != 'yes':
+        die('stopped, nothing changed')
+    rc = cutover(s).rollback()
+    s['enabled'] = False
+    write_json(f"{s['home']}/settings.json", s, 0o600)
+    return rc
+
+
+def sync(a):
+    s = load(a)
+    found = smb_shares()
+    changed = []
+    for n in list(s['shares']):
+        if n not in found:
+            print(f'share {n} no longer exists: removed from the index settings')
+            del s['shares'][n]
+            changed.append(n)
+        elif {k: found[n][k] for k in ('path', 'speed')} != s['shares'][n]:
+            print(f"share {n}: {s['shares'][n]['path']} -> {found[n]['path']}")
+            s['shares'][n] = {k: found[n][k] for k in ('path', 'speed')}
+            changed.append(n)
+    if not s['shares']:
+        die('no share is left')
+    if not changed:
+        print('every share path is up to date')
+    elif not a.dry_run:
+        deploy(s)
+    return 0
+
+
+def uninstall(a):
+    s = load(a)
+    if not a.yes and ask('Remove finder-search from this NAS? yes/no', 'no') != 'yes':
+        die('stopped, nothing changed')
+    if os.path.exists(f"{s['home']}/cutover/backup.json"):
+        cutover(s).rollback()
+    cron(s, False)
+    if midclt('app.query', json.dumps([['name', '=', s['app']]])):
+        midclt('app.delete', s['app'], json.dumps({'remove_images': True}), job=True)
+    if s['app'] == 'finder-search' and os.path.exists(POINTER):
+        os.remove(POINTER)
+    print(f"Removed. The index and settings are still in {s['home']}; delete that folder when you no longer need them.")
+    return 0
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest='cmd', required=True)
+    for f in (setup, doctor, enable, disable, sync, uninstall):
+        c = sub.add_parser(f.__name__)
+        c.set_defaults(f=f)
+        c.add_argument('--home', help='the installation folder (remembered after setup)')
+        if f is not doctor:
+            c.add_argument('--yes', action='store_true', help='do not ask')
+        if f in (setup, enable, sync):
+            c.add_argument('--dry-run', action='store_true', help='show what would change')
+        if f is doctor:
+            c.add_argument('--quiet', action='store_true', help='print only problems (used by the daily check)')
+            c.add_argument('--probe', action='store_true', help='also write and delete a small file in each share')
+        if f is setup:
+            c.add_argument('--shares', help='comma separated share names (default: ask)')
+            c.add_argument('--quiet-hours-utc', metavar='2-7', help='scan hard disk shares only in these hours (UTC)')
+            c.add_argument('--memory', help='memory for the index, default 2g')
+            c.add_argument('--build', action='store_true', help='build the indexer image here instead of downloading it')
+            for hidden, kind in (('--image', str), ('--app', str), ('--port', int)):      # for tests
+                c.add_argument(hidden, type=kind, help=argparse.SUPPRESS)
+    a = p.parse_args()
+    if os.geteuid() != 0 or not shutil.which('midclt'):
+        die('run this on the TrueNAS system as root (sudo)')
+    return a.f(a)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

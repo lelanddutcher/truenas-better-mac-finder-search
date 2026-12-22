@@ -31,11 +31,6 @@ text{font-kerning:normal;text-rendering:geometricPrecision}
 <rect x="506.0" y="522.0" width="236.0" height="100.0" rx="12" fill="#1d2025" stroke="#2e323a" stroke-width="1.5"/>
 <text x="520.0" y="564.0" font-family="Inter" font-weight="600" font-size="20" fill="#eef0f3">ZFS datasets</text>
 <text x="520.0" y="592.0" font-family="Inter" font-weight="400" font-size="17" fill="#c3c8cf">encrypted OK</text>
-<rect x="258.0" y="334.0" width="206.0" height="130.0" rx="12" fill="#15171b" stroke="#a4aab3" stroke-width="1.5" stroke-dasharray="6 5"/>
-<text x="272.0" y="369.0" font-family="Inter" font-weight="600" font-size="20" fill="#eef0f3">Test Samba</text>
-<text x="272.0" y="397.0" font-family="Inter" font-weight="400" font-size="17" fill="#c3c8cf">second, read-only:</text>
-<text x="272.0" y="419.0" font-family="Inter" font-weight="400" font-size="17" fill="#c3c8cf">check results before</text>
-<text x="272.0" y="441.0" font-family="Inter" font-weight="400" font-size="17" fill="#c3c8cf">switching</text>
 <path d="M206.0 224.0 L254.0 224.0" fill="none" stroke="#eef0f3" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
 <path d="M244.3 229.3 L254.0 224.0 L244.3 218.7 Z" fill="#eef0f3" stroke="#eef0f3" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
 <text x="231.0" y="212.0" font-family="Plex Mono" font-weight="600" font-size="18" fill="#c3c8cf" text-anchor="middle">SMB</text>
@@ -45,6 +40,4 @@ text{font-kerning:normal;text-rendering:geometricPrecision}
 <path d="M629.3 291.7 L624.0 282.0 L618.7 291.7 Z" fill="#f28a4c" stroke="#f28a4c" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
 <path d="M624.0 520.0 L624.0 470.0" fill="none" stroke="#f28a4c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="7 5"/>
 <path d="M629.3 479.7 L624.0 470.0 L618.7 479.7 Z" fill="#f28a4c" stroke="#f28a4c" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M424.0 331.0 L424.0 305.0 L550.0 305.0 L550.0 282.0" fill="none" stroke="#eef0f3" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M555.3 291.7 L550.0 282.0 L544.7 291.7 Z" fill="#eef0f3" stroke="#eef0f3" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

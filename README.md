@@ -1,7 +1,6 @@
 # Better Mac Finder search for TrueNAS SMB shares
 
-Fast Finder and Spotlight search on TrueNAS SMB shares, **including encrypted datasets**, with no cloud account and no
-file limit.
+Fast Finder and Spotlight search on TrueNAS SMB shares, **including encrypted datasets**, with no cloud account.
 
 On a share with 1.37 million files, finding one file by name took **0.54 seconds** with this index. Finder's normal
 method, a walk over every folder, would take **about 18 minutes**.
@@ -73,8 +72,8 @@ core. As a guide, 1.43 million paths took 29 to 49 minutes.
 ## Why not TrueSearch?
 
 TrueNAS 27 has its own index, TrueSearch. If it covers your data, use it. It
-[leaves out encrypted datasets, needs TrueNAS Connect or an Enterprise licence, and has a file limit per
-plan](https://www.truenas.com/docs/scale/27/shares/smb/addmanagesmbshares/).
+[leaves out encrypted datasets and needs TrueNAS Connect or an Enterprise
+licence](https://www.truenas.com/docs/scale/27/shares/smb/addmanagesmbshares/).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/comparison_dark.png">
@@ -85,7 +84,7 @@ plan](https://www.truenas.com/docs/scale/27/shares/smb/addmanagesmbshares/).
 |---|---|---|---|
 | Encrypted datasets | yes, slowly | no | yes |
 | Needs a cloud account or licence | no | yes | no |
-| File limit (Community Edition) | none | 1 million, or 10 million with Connect Plus | none built in; 2 million tested |
+| File limit | none | none since 27.0, [says a TrueNAS developer](https://forums.truenas.com/t/this-system-is-not-licensed-to-use-the-truesearch-feature/69367/6); the documentation still lists one | none built in; 2 million tested |
 | Search inside files | no | yes | optional, per share |
 | Choose which shares | n/a | no, all of them | yes |
 | TrueNAS version | any | 27 and later | 25.10 and 27.0 |

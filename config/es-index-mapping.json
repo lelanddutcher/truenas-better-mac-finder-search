@@ -7,6 +7,7 @@
                     "depth": {"type": "integer"}
                 }
             },
+            "content": {"type": "text"},
             "file": {
                 "properties": {
                     "filename": {
@@ -24,6 +25,8 @@
                     "name_len": {"type": "integer"},
                     "content_type": {"type": "keyword"},
                     "filesize": {"type": "long"},
+                    "signature": {"type": "long"},
+                    "tags": {"type": "text", "analyzer": "fs-name-search"},
                     "created": {"type": "date", "format": "strict_date_optional_time||epoch_second"},
                     "last_modified": {"type": "date", "format": "strict_date_optional_time||epoch_second"}
                 }

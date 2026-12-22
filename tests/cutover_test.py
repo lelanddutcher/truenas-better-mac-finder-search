@@ -19,7 +19,7 @@ before = copy.deepcopy(nas)
 
 def midclt(method, *args, job=False):
     if method == 'system.info': return {'version': nas['version']}
-    if method == 'smb.config': return {'smb_options': nas['smb_options']}
+    if method == 'smb.config': return {'smb_options': nas['smb_options'], **nas.get('extra', {})}
     if method == 'sharing.smb.query': return copy.deepcopy(nas['shares'])
     if method == 'smb.update':
         nas['smb_options'] = json.loads(args[0])['smb_options']; nas['restarts'] += 1; return {}
@@ -50,8 +50,11 @@ c.SHARES = ['plain', 'backup']
 check('an unsupported purpose changes nothing at all', refuses(c.apply))
 c.SHARES = ['nope']
 check('an unknown share is refused', refuses(c.apply))
-nas['version'] = '27.0.0'; c.SHARES = ['plain']
+nas['version'] = '28.0.0'; c.SHARES = ['plain']
 check('an untested TrueNAS version is refused', refuses(c.apply))
+nas['version'] = '27.0.1'; nas['extra'] = {'search_protocols': ['SPOTLIGHT']}
+check("it is refused while TrueNAS's own search is on", refuses(c.apply))
+del nas['extra']
 nas['version'] = '25.10.7'
 c.plan()
 check('plan writes nothing', nas == before)

@@ -1,0 +1,329 @@
+diff --git a/lib/ChangesWatcher/FanotifyChangesWatcher.py b/lib/ChangesWatcher/FanotifyChangesWatcher.py
+index de3ee0d..4711de7 100644
+--- a/lib/ChangesWatcher/FanotifyChangesWatcher.py
++++ b/lib/ChangesWatcher/FanotifyChangesWatcher.py
+@@ -66,6 +66,7 @@ class FanotifyChangesWatcher(ChangesWatcher):
+         # without it the size of every new file stays 0.
+         event_types = (
+             fan.FAN_CREATE | fan.FAN_DELETE | fan.FAN_MOVED_FROM | fan.FAN_MOVED_TO | fan.FAN_ONDIR | fan.FAN_CLOSE_WRITE
++            | FAN_ATTRIB  # Finder tags and the creation date arrive after the last close
+         )
+         # finder-search patch: no FAN_RENAME. pyfanotify 0.3.0 builds both of its paths from one directory, so the old
+         # path of every move to another directory is wrong.
+@@ -74,10 +75,6 @@ class FanotifyChangesWatcher(ChangesWatcher):
+             # Only add the events if necessary
+             event_types = event_types | fan.FAN_CLOSE_NOWRITE
+ 
+-        if len(self.indexer.auto_remove_xattrs) > 0:
+-            # Samba may set xattrs (e.g. macOS streams) after the last close of the file
+-            event_types = event_types | FAN_ATTRIB
+-
+         for mount in self.mounts.values():
+             fanotify.mark(mount, is_type='fs', ev_types=event_types)
+         fanotify.start()
+@@ -131,7 +128,8 @@ class FanotifyChangesWatcher(ChangesWatcher):
+                     # Everything below moved or went too. (Deletes below a directory that is gone cannot be resolved
+                     # to a path any more, so their own events never arrive.)
+                     trees[path] = 1
+-                elif (fan.FAN_CREATE | fan.FAN_DELETE | fan.FAN_MOVED_FROM | fan.FAN_MOVED_TO | fan.FAN_CLOSE_WRITE) & event_types:
++                elif (fan.FAN_CREATE | fan.FAN_DELETE | fan.FAN_MOVED_FROM | fan.FAN_MOVED_TO | fan.FAN_CLOSE_WRITE
++                      | FAN_ATTRIB) & event_types:
+                     pending[path] = 1
+ 
+                 if (fan.FAN_CLOSE_WRITE | fan.FAN_CLOSE_NOWRITE) & event_types:
+diff --git a/lib/FileDetails.py b/lib/FileDetails.py
+new file mode 100644
+index 0000000..00e5ecf
+--- /dev/null
++++ b/lib/FileDetails.py
+@@ -0,0 +1,123 @@
++#-*- coding: utf-8 -*-
++""" finder-search: what a Mac stores with a file on an SMB share, and the text inside documents """
++
++import ctypes
++import html
++import os
++import plistlib
++import re
++import signal
++import struct
++import zipfile
++
++NTTIME_1970 = 11644473600
++# Samba keeps the Mac's alternate data streams in xattrs. The Mac cannot send ":" in a stream name, so it sends U+F022.
++TAG_XATTRS = [
++    'user.DosStream.com.apple.metadata\uf022_kMDItemUserTags:$DATA',
++    'user.DosStream.com.apple.metadata:_kMDItemUserTags:$DATA',
++    'user.com.apple.metadata:_kMDItemUserTags',
++]
++PLAIN_TEXT = {
++    'txt', 'md', 'markdown', 'csv', 'tsv', 'json', 'xml', 'yml', 'yaml', 'srt', 'vtt', 'fountain', 'log', 'ini', 'tex',
++    'html', 'htm', 'rtf',
++}
++OFFICE = {
++    'docx': r'word/(document|header\d*|footer\d*|footnotes)\.xml$', 'pptx': r'ppt/(slides|notesSlides)/[^/]+\.xml$',
++    'xlsx': r'xl/sharedStrings\.xml$', 'odt': r'content\.xml$', 'ods': r'content\.xml$', 'odp': r'content\.xml$',
++}
++
++_libc = ctypes.CDLL(None, use_errno=True)
++
++
++def created(path: str, st: os.stat_result) -> float:
++    """ The creation date as Finder shows it: the one Samba stored for the Mac, else the filesystem's own """
++    try:
++        # NDR struct xattr_DOSATTRIB version 5: "" u16 version, u32 level, u32 valid flags, u32 attributes, NTTIME created
++        blob = os.getxattr(path, 'user.DOSATTRIB', follow_symlinks=False)
++        if len(blob) >= 24 and blob[:4] == b'\0\0\x05\0' and struct.unpack_from('<I', blob, 8)[0] & 0x10:
++            seconds = struct.unpack_from('<Q', blob, 16)[0] / 10000000 - NTTIME_1970
++            if 0 < seconds < 253402300800:
++                return seconds
++    except OSError:
++        pass
++    buffer = ctypes.create_string_buffer(256)
++    # statx(AT_FDCWD, path, AT_SYMLINK_NOFOLLOW, STATX_BTIME)
++    if _libc.statx(-100, os.fsencode(path), 0x100, 0x800, buffer) == 0 and struct.unpack_from('<I', buffer, 0)[0] & 0x800:
++        seconds = struct.unpack_from('<q', buffer, 80)[0]
++        if seconds > 0:
++            return seconds
++    return max(0, min(st.st_mtime, st.st_ctime))
++
++
++def tags(path: str) -> list:
++    """ Finder tags, without their colour number ("Red\\n6") """
++    for name in TAG_XATTRS:
++        try:
++            blob = os.getxattr(path, name, follow_symlinks=False)
++        except OSError:
++            continue
++        for data in (blob, blob[:-1]):  # Samba adds a zero byte
++            try:
++                return [str(tag).split('\n')[0] for tag in plistlib.loads(data)]
++            except Exception:
++                continue
++    return []
++
++
++class _Timeout(Exception):
++    pass
++
++
++def _alarm(signum, frame):
++    raise _Timeout()
++
++
++def text(path: str, max_bytes: int = 50 * 1024 * 1024, max_chars: int = 200000, seconds: int = 20) -> str:
++    """ The text inside a document, or '' if there is none or it cannot be read in time """
++    extension = path.rsplit('.', 1)[-1].lower() if '.' in os.path.basename(path) else ''
++    if extension not in PLAIN_TEXT and extension not in OFFICE and extension != 'pdf':
++        return ''
++    before = signal.signal(signal.SIGALRM, _alarm)
++    signal.alarm(seconds)
++    try:
++        size = os.lstat(path).st_size
++        if not os.path.isfile(path) or os.path.islink(path) or size == 0 or size > max_bytes:
++            return ''
++        if extension == 'pdf':
++            import pypdf
++            parts, length = [], 0
++            for page in pypdf.PdfReader(path).pages:
++                parts.append(page.extract_text() or '')
++                length += len(parts[-1])
++                if length > max_chars:
++                    break
++            found = ' '.join(parts)
++        elif extension in OFFICE:
++            parts, length = [], 0
++            with zipfile.ZipFile(path) as archive:
++                for name in archive.namelist():
++                    if re.match(OFFICE[extension], name) and length < max_chars:
++                        with archive.open(name) as f:
++                            xml = f.read(max_chars * 20).decode('utf-8', 'replace')
++                        # A new paragraph or cell is a word break, a new text run inside a word is not
++                        xml = re.sub(r'</(w:p|a:p|si|text:p|text:h|table:table-cell)>|<(w:tab|w:br|text:s|text:tab)\b[^>]*>', ' ', xml)
++                        parts.append(html.unescape(re.sub(r'<[^>]+>', '', xml)))
++                        length += len(parts[-1])
++            found = ' '.join(parts)
++        else:
++            with open(path, 'rb') as f:
++                data = f.read(max_chars * 4)
++            encoding = 'utf-16' if data[:2] in (b'\xff\xfe', b'\xfe\xff') else 'utf-8'
++            found = data.decode(encoding, 'replace')
++            if extension in ('html', 'htm'):
++                found = html.unescape(re.sub(r'(?s)<(script|style)\b.*?</\1>|<[^>]+>', ' ', found))
++            elif extension == 'rtf':
++                found = re.sub(r"\\'[0-9a-f]{2}|\\[a-z]+-?\d* ?|[{}\\]", ' ', found)
++        found = found.encode('utf-8', 'replace').decode('utf-8')
++        return re.sub(r'\s+', ' ', found)[:max_chars]
++    except Exception:
++        # Damaged, encrypted, too slow or gone: the file is still found by its name
++        return ''
++    finally:
++        signal.alarm(0)
++        signal.signal(signal.SIGALRM, before)
+diff --git a/lib/Fs2EsIndexer.py b/lib/Fs2EsIndexer.py
+index da3d534..40543a5 100644
+--- a/lib/Fs2EsIndexer.py
++++ b/lib/Fs2EsIndexer.py
+@@ -16,6 +16,7 @@ import re
+ import time
+ import typing
+ 
++from lib import FileDetails
+ from lib.ChangesWatcher.AuditLogChangesWatcher import *
+ try:
+     from lib.ChangesWatcher.FanotifyChangesWatcher import *
+@@ -60,6 +61,9 @@ class Fs2EsIndexer(object):
+         self.daemon_initial_index = config.get('daemon_initial_index', True)
+ 
+         # finder-search patch: daemon rescans only start inside this UTC window ("2-7"), for pools that must stay quiet
++        # finder-search patch: directories whose documents (PDF, Office, text) are searchable by their contents too
++        self.content_directories = [d.rstrip('/') + '/' for d in config.get('content_directories', [])]
++
+         self.rescan_soon = False
+         self.rescan_window = None
+         if config.get('rescan_window_utc'):
+@@ -201,8 +205,13 @@ class Fs2EsIndexer(object):
+             f['filesize'] = st.st_size
+         data['_source']['path']['depth'] = safe_path.count('/')
+         if self.index_file_dates:
+-            f['created'] = st.st_ctime
++            f['created'] = FileDetails.created(path, st)
+             f['last_modified'] = st.st_mtime
++        found_tags = FileDetails.tags(path)
++        if found_tags:
++            f['tags'] = [tag.encode('utf-8', 'replace').decode('utf-8') for tag in found_tags]
++        # Everything that makes an indexed document out of date
++        f['signature'] = self.signature_of(f, self.has_searchable_contents(path))
+ 
+         return data
+ 
+@@ -212,11 +221,24 @@ class Fs2EsIndexer(object):
+         return hashlib.sha256(path.encode('utf-8', 'surrogateescape')).hexdigest()
+ 
+     @staticmethod
+-    def document_signature(document) -> typing.Union[tuple, None]:
+-        """ finder-search patch: what decides if an already indexed path is out of date: its size and change time """
+-        f = document['_source']['file']
+-        modified = f.get('last_modified')
+-        return f.get('filesize'), int(modified) if modified is not None else None
++    def signature_of(f: dict, contents: bool) -> int:
++        """ finder-search patch: changes when the size, a date, a tag or the contents setting changes """
++        parts = [f.get('filesize'), int(f.get('last_modified', 0)), int(f.get('created', 0)), f.get('tags', []), contents]
++        return int.from_bytes(hashlib.sha256(json.dumps(parts).encode()).digest()[:6], 'big')
++
++    @staticmethod
++    def document_signature(document) -> int:
++        return document['_source']['file']['signature']
++
++    def has_searchable_contents(self, path: str) -> bool:
++        return any(path.startswith(directory) for directory in self.content_directories)
++
++    def add_contents(self, document: dict, path: str):
++        """ finder-search patch: only called for documents that are written, because it reads the file """
++        if not document['_source']['file']['is_dir'] and self.has_searchable_contents(path):
++            contents = FileDetails.text(path)
++            if contents:
++                document['_source']['content'] = contents
+ 
+     def daemon_seconds_until_rescan(self) -> float:
+         """ finder-search patch: wait_time, extended to the next start of the rescan window """
+@@ -253,9 +275,29 @@ class Fs2EsIndexer(object):
+         meta['last_full_scan'] = int(time.time())
+         self.elasticsearch.indices.put_mapping(index=self.elasticsearch_index, meta=meta)
+ 
++    def wait_for_elasticsearch(self):
++        """ finder-search patch: an Elasticsearch restart must not end the daemon: it would miss the changes until it is back """
++        warned = False
++        while True:
++            try:
++                if self.elasticsearch.options(request_timeout=10, max_retries=0).cluster.health(
++                        index=self.elasticsearch_index, wait_for_status='yellow', timeout='5s')['timed_out'] is False:
++                    if warned:
++                        self.logger.info('Elasticsearch is back.')
++                    return
++            except elasticsearch.exceptions.NotFoundError:
++                return
++            except (elasticsearch.exceptions.ApiError, elasticsearch.exceptions.TransportError):
++                pass
++            if not warned:
++                self.logger.info('Elasticsearch does not answer, waiting for it ...')
++                warned = True
++            time.sleep(2)
++
+     def document_ids_below(self, paths: list) -> list:
+         """ finder-search patch: the IDs of these paths and of everything below them, without a result limit """
+         ids = []
++        self.wait_for_elasticsearch()
+         self.elasticsearch.indices.refresh(index=self.elasticsearch_index)
+         for start in range(0, len(paths), 100):
+             conditions = []
+@@ -273,6 +315,7 @@ class Fs2EsIndexer(object):
+ 
+         # See https://elasticsearch-py.readthedocs.io/en/v8.6.2/helpers.html#bulk-helpers
+ 
++        self.wait_for_elasticsearch()
+         start_time = time.time()
+         try:
+             # finder-search patch: one bad document must not stop the whole run. Log it and go on.
+@@ -412,6 +455,7 @@ class Fs2EsIndexer(object):
+     def index_directories(self):
+         """ Imports the content of the directories and all of its subdirectories into the elasticsearch index """
+ 
++        self.wait_for_elasticsearch()
+         # finder-search patch: a locked encrypted dataset (or a moved or unmounted share) shows up as an empty or
+         # missing directory. Crawling it would delete all of its documents. Skip that directory and keep its
+         # documents, but go on with the others.
+@@ -477,6 +521,7 @@ class Fs2EsIndexer(object):
+                         if not known or elasticsearch_document_ids_old[document['_id']] != signature:
+                             if known:
+                                 documents_changed += 1
++                            self.add_contents(document, full_path)
+                             documents.append(document)
+                             documents_to_be_indexed += 1
+ 
+@@ -786,7 +831,7 @@ class Fs2EsIndexer(object):
+                 },
+                 source=False,
+                 docvalue_fields=[
+-                    {'field': 'file.filesize'}, {'field': 'file.last_modified', 'format': 'epoch_second'}
++                    {'field': 'file.signature'}
+                 ],
+                 size=self.elasticsearch_bulk_size,
+                 scroll='1m'
+@@ -807,11 +852,7 @@ class Fs2EsIndexer(object):
+         while len(resp['hits']['hits']) > 0:
+             for document in resp['hits']['hits']:
+                 fields = document.get('fields', {})
+-                size = fields.get('file.filesize', [None])[0]
+-                modified = fields.get('file.last_modified', [None])[0]
+-                self.elasticsearch_document_ids[document['_id']] = (
+-                    size, int(float(modified)) if modified is not None else None
+-                )
++                self.elasticsearch_document_ids[document['_id']] = fields.get('file.signature', [None])[0]
+ 
+             self.logger.debug('- Calling es.scroll() with ID "%s"' % resp['_scroll_id'])
+ 
+@@ -911,6 +952,7 @@ class Fs2EsIndexer(object):
+         self.logger.debug('*- Import ES doc for "%s"' % path)
+ 
+         self.elasticsearch_document_ids[document['_id']] = self.document_signature(document)
++        self.add_contents(document, path)
+ 
+         self.elasticsearch.index(
+             index=self.elasticsearch_index,
+@@ -1009,6 +1051,7 @@ class Fs2EsIndexer(object):
+             if document is None:
+                 continue
+             self.elasticsearch_document_ids[document['_id']] = self.document_signature(document)
++            self.add_contents(document, path)
+             documents.append(document)
+             count += 1
+             if len(documents) >= self.elasticsearch_bulk_size:
+@@ -1046,4 +1089,7 @@ class Fs2EsIndexer(object):
+                         'Expected value in %s[%s] to be "%s", but was "%s"!' % (parent_keys, key, value, actual_value)
+                     )
+             except KeyError:
++                if parent_keys.startswith('mapping'):
++                    # finder-search patch: a new field is added to the live index (put_mapping), no rebuild needed
++                    continue
+                 raise ValueError('Missing %s[%s]!' % (parent_keys, key))

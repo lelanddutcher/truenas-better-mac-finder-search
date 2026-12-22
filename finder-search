@@ -16,7 +16,9 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 VERSION = open(os.path.join(HERE, 'indexer/VERSION')).read().strip()
 IMAGE = 'ghcr.io/lelanddutcher/finder-search-indexer'
 ES_IMAGE = 'elasticsearch:9.4.10'
-ES = 'http://127.0.0.1:9200'
+# The gateway keeps Samba's connections open while the app updates, so it changes only when this number does
+GATEWAY_VERSION = '0.2.0'
+ES = 'http://127.0.0.1:9210'
 POINTER = '/root/.finder-search-home'      # remembers HOME between runs
 CONFIG_FILES = ('es-index-settings.json', 'es-index-mapping.json', 'elasticsearch_mappings.json')
 EXCLUDE = ['/.zfs/', '/.recycle/', '/.DS_Store', '/._', '/.Spotlight-V100', '/.fseventsd', '/.Trashes', '/.TemporaryItems']
@@ -101,8 +103,9 @@ def load(a):
         s = json.load(open(f'{home}/settings.json'))
     except FileNotFoundError:
         die(f'{home}/settings.json is missing. Run setup.')
+    s.setdefault('port', 9200)
     global ES
-    ES = f"http://127.0.0.1:{s.get('port', 9200)}"
+    ES = f"http://127.0.0.1:{s['port'] + (10 if app_named(s['app'] + '-gateway') else 0)}"
     return s
 
 
@@ -121,9 +124,9 @@ def compose(s):
         'image': ES_IMAGE,
         'environment': ['discovery.type=single-node', 'xpack.security.enabled=false', 'xpack.ml.enabled=false',
                         f"ES_JAVA_OPTS=-Xms{s['memory']} -Xmx{s['memory']}", 'cluster.routing.allocation.disk.threshold_enabled=false'],
-        'ports': [f"127.0.0.1:{s.get('port', 9200)}:9200"],      # Samba cannot log in to Elasticsearch, so only the NAS itself may reach it
+        'ports': [f"127.0.0.1:{s['port'] + 10}:9200"],      # for the gateway and this tool; only the NAS itself can reach it
         'networks': ['internal'],
-        'volumes': [f'{home}/es:/usr/share/elasticsearch/data'],
+        'volumes': [f"{s.get('index_dir', home + '/es')}:/usr/share/elasticsearch/data"],
         'healthcheck': {'test': ['CMD-SHELL', 'curl -sf http://localhost:9200/_cluster/health >/dev/null'], 'interval': '10s', 'retries': 30},
         'restart': 'unless-stopped'}}
     for speed in groups(s):
@@ -140,12 +143,23 @@ def compose(s):
     return {'networks': {'internal': {'driver': 'bridge'}}, 'services': services}
 
 
+def gateway_compose(s):
+    image = s['image'].rsplit(':', 1)[0] + ':' + (GATEWAY_VERSION if not s['image'].startswith('local/') else VERSION)
+    return {'services': {'gateway': {
+        'image': image, 'entrypoint': ['python', '/opt/gateway.py'], 'network_mode': 'host', 'user': '65534:65534',
+        'environment': [f"LISTEN_PORT={s['port']}", f"UPSTREAM_PORT={s['port'] + 10}"], 'restart': 'unless-stopped',
+        **({'pull_policy': 'never'} if image.startswith('local/') else {})}}}
+
+
 def indexer_config(s, speed, paths):
     c = {'directories': paths, 'exclusions': {'partial_paths': EXCLUDE + s.get('exclude', [])},
          'elasticsearch': {'url': 'http://elasticsearch:9200', 'index': index_name(s, speed), 'bulk_size': 5000,
                            'index_mapping': '/etc/fs2es-indexer/es-index-mapping.json',
                            'index_settings': '/etc/fs2es-indexer/es-index-settings.json', 'index_file_dates': True},
          'use_fanotify': True, 'daemon_initial_index': speed == 'fast', 'wait_time': '6h' if speed == 'fast' else '7d'}
+    contents = [x['path'] for x in s['shares'].values() if x.get('contents') and x['speed'] == speed]
+    if contents:
+        c['content_directories'] = contents
     if speed == 'heavy' and s.get('quiet_hours_utc'):
         c['rescan_window_utc'] = s['quiet_hours_utc']
     return c
@@ -160,30 +174,71 @@ def cutover(s):
     return m
 
 
+def app_named(name):
+    found = midclt('app.query', json.dumps([['name', '=', name]]))
+    return found[0] if found else None
+
+
+def put_app(name, config):
+    """Install or update an app; an unchanged app is left alone. Returns True if it changed."""
+    text = json.dumps(config, indent=1)
+    if not app_named(name):
+        print(f'installing app {name} ...', flush=True)
+        midclt('app.create', json.dumps({'custom_app': True, 'app_name': name, 'custom_compose_config_string': text}), job=True)
+        return True
+    now = midclt('app.config', name)
+    if {k: now.get(k) for k in config} == json.loads(text):
+        return False
+    print(f'updating app {name} ...', flush=True)
+    midclt('app.update', name, json.dumps({'custom_compose_config_string': text}), job=True)
+    return True
+
+
 def deploy(s):
     home = s['home']
-    for d in ('config', 'cutover', 'es'):
-        os.makedirs(f'{home}/{d}', exist_ok=True)
-    os.chown(f'{home}/es', 1000, 0)
-    os.chmod(f'{home}/es', 0o700)              # the index holds every file name, also from encrypted datasets
+    index_dir = s.get('index_dir', f'{home}/es')
+    for d in (f'{home}/config', f'{home}/cutover', index_dir):
+        os.makedirs(d, exist_ok=True)
+    os.chown(index_dir, 1000, 0)
+    os.chmod(index_dir, 0o700)                 # the index holds every file name, also from encrypted datasets
     for f in CONFIG_FILES:
         shutil.copyfile(f'{HERE}/config/{f}', f'{home}/config/{f}')
+    changed = False
     for speed, paths in groups(s).items():
-        write_json(f'{home}/config/indexer-{speed}.json', indexer_config(s, speed, paths))
+        path = f'{home}/config/indexer-{speed}.json'
+        new = indexer_config(s, speed, paths)
+        changed |= not os.path.exists(path) or json.load(open(path)) != new
+        write_json(path, new)
     write_json(f'{home}/settings.json', s, 0o600)
     if s['app'] == 'finder-search':
         with open(POINTER, 'w') as f:
             f.write(home + '\n')
-    text = json.dumps(compose(s), indent=1)
-    if midclt('app.query', json.dumps([['name', '=', s['app']]])):
-        print(f"updating app {s['app']} ...", flush=True)
-        midclt('app.update', s['app'], json.dumps({'custom_compose_config_string': text}), job=True)
-        # app.update keeps a container whose compose entry did not change, but its config file may have
-        for speed in groups(s):
+    # The index first: before 0.2 it used the address that the gateway needs now
+    if not put_app(s['app'], compose(s)) and changed:
+        for speed in groups(s):                # same containers, new settings file
             subprocess.run(['docker', 'restart', f"ix-{s['app']}-indexer-{speed}-1"], capture_output=True)
-    else:
-        print(f"installing app {s['app']} (downloads about 1 GB) ...", flush=True)
-        midclt('app.create', json.dumps({'custom_app': True, 'app_name': s['app'], 'custom_compose_config_string': text}), job=True)
+    put_app(s['app'] + '-gateway', gateway_compose(s))
+    for name in (s['app'], s['app'] + '-gateway'):      # an update leaves a stopped app stopped
+        if app_named(name)['state'] in ('STOPPED', 'CRASHED'):
+            midclt('app.start', name, job=True)
+
+
+def encrypt_index(s, pool):
+    """Move the index to its own encrypted dataset. TrueNAS keeps the key and unlocks it at start-up."""
+    name = f"{pool}/{s['app']}-index"
+    if midclt('pool.dataset.query', json.dumps([['id', '=', name]])):
+        die(f'dataset {name} exists already')
+    old = s.get('index_dir', f"{s['home']}/es")
+    print(f'creating the encrypted dataset {name} ...', flush=True)
+    new = midclt('pool.dataset.create', json.dumps({'name': name, 'encryption': True, 'inherit_encryption': False,
+                                                    'encryption_options': {'generate_key': True}}))['mountpoint']
+    if app_named(s['app']):
+        print('moving the index ...', flush=True)
+        midclt('app.stop', s['app'], job=True)
+    if os.path.isdir(old) and os.listdir(old):
+        subprocess.run(['cp', '-a', f'{old}/.', new], check=True)
+    s['index_dir'] = new
+    return old
 
 
 def cron(s, on):
@@ -232,16 +287,24 @@ def setup(a):
     parent = home
     while not os.path.isdir(parent):
         parent = os.path.dirname(parent)
-    store = dataset_of(parent)
-    if any(usable[n]['encrypted'] for n in names) and not (store and store['encrypted']):
+    store = dataset_of(old.get('index_dir', parent))
+    if any(usable[n]['encrypted'] for n in names) and not (store and store['encrypted']) and not a.encrypted_index:
         print('\nNOTE: the index holds the file names of your encrypted shares, and its folder is not encrypted.\n'
-              '      Someone with the disks could read those names (not the contents).')
+              '      Someone with the disks could read them. To avoid that, add: --encrypted-index POOL')
         if not a.yes and ask('Go on anyway? yes/no', 'no') != 'yes':
-            die('stopped. Use --home on an encrypted dataset, or pass --yes.')
+            die('stopped. Add --encrypted-index POOL, or pass --yes to go on.')
+    global ES
     s = {**old, 'version': VERSION, 'home': home, 'app': a.app or old.get('app', 'finder-search'), 'port': a.port or old.get('port', 9200), 'memory': a.memory or old.get('memory', '2g'),
          'image': a.image or f'{IMAGE}:{VERSION}', 'quiet_hours_utc': a.quiet_hours_utc or old.get('quiet_hours_utc'),
          'exclude': old.get('exclude', []), 'enabled': old.get('enabled', False),
          'shares': {n: {'path': usable[n]['path'], 'speed': usable[n]['speed']} for n in names}}
+    ES = f"http://127.0.0.1:{s['port'] + 10}"
+    inside = [n.strip() for n in a.contents.split(',') if n.strip()] if a.contents is not None else \
+        [n for n, x in old.get('shares', {}).items() if x.get('contents') and n in names]
+    if set(inside) - set(names):
+        die(f"--contents names shares that are not searched: {', '.join(sorted(set(inside) - set(names)))}")
+    for n in inside:
+        s['shares'][n]['contents'] = True
     build = a.build or s['image'].startswith('local/')
     if not build and not a.dry_run:
         print('downloading the indexer image ...', flush=True)
@@ -254,11 +317,24 @@ def setup(a):
         if subprocess.run(['docker', 'build', '-q', '-t', s['image'], f'{HERE}/indexer']).returncode:
             die('image build failed')
     if a.dry_run:
-        print(json.dumps({'settings': s, 'compose': compose(s)}, indent=1))
+        print(json.dumps({'settings': s, 'compose': compose(s), 'gateway': gateway_compose(s)}, indent=1))
         return 0
     os.makedirs(home, exist_ok=True)
+    moved = encrypt_index(s, a.encrypted_index) if a.encrypted_index else None
     deploy(s)
     cron(s, True)
+    if moved and os.path.isdir(moved):
+        for _ in range(60):                    # delete the old copy only when the new one works
+            try:
+                if es(f"/_cluster/health?wait_for_status=yellow&timeout=2s")['timed_out'] is False:
+                    break
+            except Exception:
+                pass
+            time.sleep(2)
+        else:
+            die(f'the moved index does not answer. The old one is still in {moved}. Run doctor.')
+        shutil.rmtree(moved)
+        print(f'The old, unencrypted index in {moved} was deleted. ZFS snapshots of it, if you have any, still hold it.')
     if not (midclt('user.query', '[["username","=","root"]]')[0].get('email') and midclt('mail.config').get('outgoingserver')):
         print('NOTE: a daily check runs at 06:15 and e-mails problems to the root user. No e-mail is set up on this NAS;\n'
               '      set one in the TrueNAS settings (e-mail, and the root user), or run doctor now and then.')
@@ -296,8 +372,9 @@ def doctor(a):
         return ok
 
     waiting = []
-    app = midclt('app.query', json.dumps([['name', '=', s['app']]]))
-    check(app and app[0]['state'] == 'RUNNING', 'app is running', f"app {s['app']} is {app[0]['state'] if app else 'not installed'}")
+    for name in (s['app'], s['app'] + '-gateway'):
+        app = app_named(name)
+        check(app and app['state'] == 'RUNNING', f'app {name} is running', f"app {name} is {app['state'] if app else 'not installed. Run: finder-search setup'}")
     now = {n: x for n, x in smb_shares().items()}
     for n, x in s['shares'].items():
         if n not in now:
@@ -314,6 +391,8 @@ def doctor(a):
     try:
         es('/_cluster/health')
         up = True
+        gateway = urllib.request.Request(f"http://127.0.0.1:{s['port']}/files-*/_search?size=0")
+        check(urllib.request.urlopen(gateway, timeout=20).status == 200, 'the gateway answers', '')
     except Exception as e:
         up = check(False, '', f'the index does not answer: {e}')
     if up:
@@ -414,9 +493,9 @@ def sync(a):
             print(f'share {n} no longer exists: removed from the index settings')
             del s['shares'][n]
             changed.append(n)
-        elif {k: found[n][k] for k in ('path', 'speed')} != s['shares'][n]:
+        elif any(found[n][k] != s['shares'][n][k] for k in ('path', 'speed')):
             print(f"share {n}: {s['shares'][n]['path']} -> {found[n]['path']}")
-            s['shares'][n] = {k: found[n][k] for k in ('path', 'speed')}
+            s['shares'][n].update({k: found[n][k] for k in ('path', 'speed')})
             changed.append(n)
     if not s['shares']:
         die('no share is left')
@@ -434,8 +513,9 @@ def uninstall(a):
     if os.path.exists(f"{s['home']}/cutover/backup.json"):
         cutover(s).rollback()
     cron(s, False)
-    if midclt('app.query', json.dumps([['name', '=', s['app']]])):
-        midclt('app.delete', s['app'], json.dumps({'remove_images': True}), job=True)
+    for name in (s['app'] + '-gateway', s['app']):
+        if app_named(name):
+            midclt('app.delete', name, json.dumps({'remove_images': True}), job=True)
     if s['app'] == 'finder-search' and os.path.exists(POINTER):
         os.remove(POINTER)
     print(f"Removed. The index and settings are still in {s['home']}; delete that folder when you no longer need them.")
@@ -459,6 +539,8 @@ def main():
         if f is setup:
             c.add_argument('--shares', help='comma separated share names (default: ask)')
             c.add_argument('--quiet-hours-utc', metavar='2-7', help='scan hard disk shares only in these hours (UTC)')
+            c.add_argument('--contents', metavar='SHARES', help='shares to search inside PDF, Office and text files too ("" for none)')
+            c.add_argument('--encrypted-index', metavar='POOL', help='keep the index on a new encrypted dataset in this pool')
             c.add_argument('--memory', help='memory for the index, default 2g')
             c.add_argument('--build', action='store_true', help='build the indexer image here instead of downloading it')
             for hidden, kind in (('--image', str), ('--app', str), ('--port', int)):      # for tests

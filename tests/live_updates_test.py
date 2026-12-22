@@ -6,7 +6,7 @@ It starts its own Elasticsearch and indexer, and touches nothing else.
 
   python3 tests/live_updates_test.py --image local/finder-search-indexer:es9 --scratch /some/empty/dir
 """
-import argparse, json, os, shutil, subprocess, sys, time, urllib.request
+import argparse, json, os, plistlib, shutil, struct, subprocess, sys, threading, time, urllib.request, zipfile
 
 ap = argparse.ArgumentParser()
 ap.add_argument('--image', required=True)
@@ -19,7 +19,7 @@ S = os.path.abspath(a.scratch)
 if os.path.exists(S) and os.listdir(S):
     sys.exit(f'{S} is not empty')
 A, B, C, OUT = S + '/share-a', S + '/share-b', S + '/share-c', S + '/outside'   # A, B, OUT: one filesystem
-NET, ES_C, IX_C, SMB_C = (f'fs-test-{x}-{a.port}' for x in ('net', 'es', 'indexer', 'samba'))
+NET, ES_C, IX_C, SMB_C, GW_C = (f'fs-test-{x}-{a.port}' for x in ('net', 'es', 'indexer', 'samba', 'gateway'))
 URL = f'http://127.0.0.1:{a.port}'
 failed = []
 
@@ -49,6 +49,20 @@ def disk():
 def write(path, data=b'x'):
     with open(path, 'wb') as f:
         f.write(data)
+
+
+def pdf(words):
+    """The smallest PDF that holds these words"""
+    stream = f'BT /F1 12 Tf 72 720 Td ({words}) Tj ET'.encode()
+    parts = [b'<</Type/Catalog/Pages 2 0 R>>', b'<</Type/Pages/Kids[3 0 R]/Count 1>>',
+             b'<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>',
+             b'<</Length %d>>stream\n%s\nendstream' % (len(stream), stream), b'<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>']
+    out, offsets = b'%PDF-1.4\n', []
+    for n, part in enumerate(parts, 1):
+        offsets.append(len(out))
+        out += b'%d 0 obj%s endobj\n' % (n, part)
+    table = b''.join(b'%010d 00000 n \n' % o for o in offsets)
+    return out + b'xref\n0 6\n0000000000 65535 f \n' + table + b'trailer<</Size 6/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF' % len(out)
 
 
 def until(name, ok, seconds=12):
@@ -98,7 +112,7 @@ try:
     for n in range(350):
         write(f'{A}/Shoot/day1/HYPERLAPSE_{n:04}.DNG', b'raw')
     write(A + '/Shootout.txt'); write(B + '/keep.txt'); write(B + '/changed-offline.txt', b'1')
-    cfg = {'directories': [A, B, C], 'wait_time': '3650d', 'use_fanotify': True, 'exclusions': {'partial_paths': ['/.DS_Store']},
+    cfg = {'directories': [A, B, C], 'content_directories': [A], 'wait_time': '3650d', 'use_fanotify': True, 'exclusions': {'partial_paths': ['/.DS_Store']},
            'elasticsearch': {'url': f'http://{ES_C}:9200', 'index': 'files-test', 'bulk_size': 100, 'index_file_dates': True}}
     json.dump(cfg, open(S + '/config.yml', 'w'))
     sh('docker', 'network', 'create', NET, check=False)
@@ -132,14 +146,34 @@ try:
     write(A + '/Café 🎁 "quoted".txt'); os.makedirs(A + '/x/y/z'); write(A + '/x/y/z/deep.txt')
     until('unusual names and nested new folders', same)
 
+    # What a Mac stores next to the file: tags (added long after the file was written) and the creation date
+    write(A + '/tagged.txt')
+    until('file to tag', same)
+    os.setxattr(A + '/tagged.txt', 'user.DosStream.com.apple.metadata\uf022_kMDItemUserTags:$DATA',
+                plistlib.dumps(['Client X\n6', 'Red\n6'], fmt=plistlib.FMT_BINARY) + b'\0')
+    os.setxattr(A + '/tagged.txt', 'user.DOSATTRIB',
+                struct.pack('<HHIIIQ', 0, 5, 5, 0x11, 0x20, (1262304000 + 11644473600) * 10 ** 7))      # 2010-01-01
+    until('tags are indexed without their colour', lambda: docs()[A + '/tagged.txt'].get('tags') == ['Client X', 'Red'])
+    until("the Mac's creation date is used", lambda: docs()[A + '/tagged.txt']['created'] == 1262304000)
+    write(A + '/plain date.txt')
+    until('without one, the creation date is that of the filesystem', lambda: abs(docs()[A + '/plain date.txt']['created'] - time.time()) < 60)
+
     if a.samba_image:
+        write(A + '/contract.pdf', pdf('Agreement about lighthouse photography'))
+        with zipfile.ZipFile(A + '/brief.docx', 'w') as z:
+            z.writestr('word/document.xml', '<w:p><w:r><w:t>Light</w:t></w:r><w:r><w:t>house scene</w:t></w:r></w:p><w:p><w:r><w:t>Second</w:t></w:r></w:p>')
+        write(A + '/notes.md', 'Meet at the lighthouse'.encode()); write(B + '/other share.md', b'lighthouse')
+        write(A + '/damaged.pdf', b'%PDF-1.4 lighthouse'); write(A + '/fake.docx', b'not a zip')
+        write(A + '/old take.mov', b'v'); os.utime(A + '/old take.mov', (1262304000, 1262304000))
         for name, size in (('Trip Lisbon.mov', 5000), ('Trip notes.txt', 10), ('iPhone15Pro.jpg', 9000), ('MyTikTokClip.mp4', 1)):
             write(f'{A}/{name}', b'x' * size)
         os.makedirs(A + '/Trip')
         until('files for the Samba test are indexed', same)
+        sh('docker', 'run', '-d', '--name', GW_C, '--network', NET, '-e', 'LISTEN_HOST=0.0.0.0', '-e', f'UPSTREAM_HOST={ES_C}',
+           '-e', 'UPSTREAM_PORT=9200', '--entrypoint', 'python', a.image, '/opt/gateway.py')
         sh('docker', 'run', '-d', '--name', SMB_C, '--network', NET, '-v', f'{S}:{S}:ro',
            '-v', f'{HERE}/../config/elasticsearch_mappings.json:/etc/samba/fs-mappings.json:ro',
-           '-e', f'SHARES=share-a:{A}:nfs4', '-e', 'SMB_USER=tester', '-e', 'SMB_PASS=test-only', '-e', f'ES_HOST={ES_C}',
+           '-e', f'SHARES=share-a:{A}:nfs4', '-e', 'SMB_USER=tester', '-e', 'SMB_PASS=test-only', '-e', f'ES_HOST={GW_C}',
            '-e', 'ES_INDEX=files-*', '-e', 'ES_MAX_RESULTS=250', '-e', 'ES_MAPPINGS=/etc/samba/fs-mappings.json',
            '-e', 'ES_DEFAULT_FIELDS="file.filename", "file.filename.fulltext", "file.filename.chunks"', a.samba_image)
         for name, query, want in (
@@ -150,8 +184,36 @@ try:
                 ('kind folder', 'kMDItemContentTypeTree=="public.folder"&&kMDItemFSName=="trip*"', ['Trip']),
                 ('kind movie', 'kMDItemContentTypeTree=="public.movie"&&kMDItemFSName=="trip*"', ['Trip Lisbon.mov']),
                 ('kind image', 'kMDItemContentTypeTree=="public.image"&&kMDItemFSName=="iphone*"', ['iPhone15Pro.jpg']),
-                ('size', 'kMDItemFSSize>"4000"&&kMDItemFSName=="trip*"', ['Trip Lisbon.mov'])):
+                ('size', 'kMDItemFSSize>"4000"&&kMDItemFSName=="trip*"', ['Trip Lisbon.mov']),
+                ('tag', 'kMDItemUserTags=="red"', ['tagged.txt']),
+                ('tag with a space', 'kMDItemUserTags=="Client X"', ['tagged.txt']),
+                ('changed between two dates', 'InRange(kMDItemFSContentChangeDate,$time.iso(2009-12-01T00:00:00Z),$time.iso(2010-02-01T00:00:00Z))', ['old take.mov']),
+                ('created between two dates', 'InRange(kMDItemFSCreationDate,$time.iso(2009-12-01T00:00:00Z),$time.iso(2010-02-01T00:00:00Z))', ['tagged.txt']),
+                ('words inside PDF, Word and text files', 'kMDItemTextContent=="lighthouse*"', ['brief.docx', 'contract.pdf', 'notes.md'])):
             until('Samba answers: ' + name, lambda: True if finder(query) == want else finder(query), 10)
+        check = lambda name, ok: until(name, lambda: ok, 0.1)
+        check('contents of a share without that option stay out', all('content' not in h['_source'] for h in es(
+            '/files-test/_search', {'query': {'prefix': {'path.real': B}}})['hits']['hits']))
+        write_try = subprocess.run(['docker', 'exec', GW_C, 'python', '-c', "import urllib.request as u; u.urlopen(u.Request("
+                                    "'http://127.0.0.1:9200/files-test', method='DELETE'))"], capture_output=True, text=True)
+        check('the gateway refuses anything but searches', '403' in write_try.stderr)
+        held = subprocess.Popen(['docker', 'exec', GW_C, 'python', '-c', """if 1:
+            import http.client, time
+            c = http.client.HTTPConnection('127.0.0.1', 9200, timeout=70)
+            def ask():
+                c.request('POST', '/files-*/_search', '{"size":1}', {'Content-Type': 'application/json'})
+                r = c.getresponse(); r.read(); return r.status
+            ask(); s = c.sock; print('ready', flush=True); time.sleep(5)
+            print(ask(), 'same connection' if c.sock is s else 'reconnected')"""], stdout=subprocess.PIPE, text=True)
+        held.stdout.readline()
+        restart = threading.Thread(target=lambda: sh('docker', 'restart', '-t', '5', ES_C))
+        restart.start()
+        time.sleep(1); write(A + '/written while the index is down.txt')
+        answer = held.communicate()[0].strip()
+        until('a search during an index restart waits and is answered', lambda: True if answer == '200 same connection' else answer, 1)
+        restart.join()
+        until('the indexer survives the restart and catches up', same, 40)
+        until('Samba answers after the restart', lambda: finder('kMDItemFSName=="Trip notes.txt"') == ['Trip notes.txt'], 15)
 
     # A burst of 6,000 files while a folder rename keeps the indexer busy: no event may be lost
     os.makedirs(A + '/burst')
@@ -190,7 +252,7 @@ try:
             print(sh('docker', 'logs', '--tail', '40', SMB_C, check=False))
         print(logs()[-3000:])
 finally:
-    sh('docker', 'rm', '-f', IX_C, ES_C, SMB_C, check=False)
+    sh('docker', 'rm', '-f', IX_C, ES_C, SMB_C, GW_C, check=False)
     sh('docker', 'network', 'rm', NET, check=False)
     sh('umount', C, check=False)
     if not os.path.ismount(C):

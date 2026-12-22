@@ -23,5 +23,6 @@ EXTRA = {
 m = json.load(open(src))
 for k, v in EXTRA.items():
     m['mime_mappings'].setdefault(k, v)
+m['attribute_mappings']['kMDItemUserTags'] = {'type': 'str', 'attribute': 'file.tags'}
 json.dump(m, open(out, 'w'), indent=2)
 print(f'wrote {out}: {len(m["mime_mappings"])} kinds')

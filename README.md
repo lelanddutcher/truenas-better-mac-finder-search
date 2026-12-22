@@ -39,9 +39,9 @@ To undo everything: `sudo ./finder-search uninstall`. It restores the settings o
 | Command | What it does |
 |---|---|
 | `setup` | Finds your SMB shares, installs or updates the app. Run it again to add or remove shares. `--dry-run` shows the result first. |
-| `doctor` | Checks the app, the index against the disk, the share paths and the SMB settings. `--probe` also times a new and a deleted file. Runs every morning and e-mails problems, if e-mail is set up in TrueNAS. |
+| `doctor` | Checks the app, the index against the disk, the share paths and the SMB settings. `--probe` also times a new and a deleted file. Runs every morning, follows a share that moved, and reports problems by e-mail (if set up in TrueNAS) or `--notify`. |
 | `enable` / `disable` | Switches search on or off in TrueNAS's SMB service. `enable --dry-run` shows every change. |
-| `sync` | Follows a share that moved to another path. |
+| `sync` | Follows a share that moved to another path now, without waiting for the morning. |
 | `uninstall` | Switches search off, removes the app and the daily check. |
 
 Options for `setup`:
@@ -51,6 +51,7 @@ Options for `setup`:
 | `--contents SHARE,SHARE` | Also search **inside** PDF, Word, Excel, PowerPoint, OpenDocument and text files of these shares. Off by default: it reads every such file once and stores its text in the index. |
 | `--encrypted-index POOL` | Keep the index on a new encrypted dataset. TrueNAS holds the key and unlocks it at start-up. |
 | `--quiet-hours-utc 2-7` | Scan hard disk pools only in these hours. |
+| `--notify URL` | Send problems of the daily check to an [ntfy](https://ntfy.sh), Slack or Discord address. The message names the share. |
 | `--memory 4g` | Memory for the index, default 2g. |
 
 Hard disk pools: `setup --quiet-hours-utc 2-7` scans them only in those hours. The scan always uses at most half a CPU
@@ -101,7 +102,7 @@ plan](https://www.truenas.com/docs/scale/27/shares/smb/addmanagesmbshares/).
 | Text inside PDF, Office and text files | yes, for shares set up with `--contents` |
 | Date changed or created, within a period | yes |
 | Date "before" or "after" a day | **not yet**, see below |
-| Middle of a word (`tok` for `TikTok` works, `ikto` does not) | no |
+| Middle of a word (`ikto` finds `TikTok`), 3 letters or more | yes, when no name has a word that starts with it |
 
 - **Dates.** A Mac sends some date searches as a range, which works, and some as a comparison (`>`, `<`, `>=`). Samba does
   not understand the date in a comparison: `>=` finds nothing, and `>` or `<` is ignored, so files of any date appear. A
@@ -120,7 +121,7 @@ TrueNAS ships Samba with a Spotlight service that is switched off. This project 
 
 | Part | Role |
 |---|---|
-| Gateway | A tiny app of its own that Samba talks to. It keeps the connections open while the index restarts, and lets only searches through. |
+| Gateway | A tiny app of its own that Samba talks to. It keeps the connections open while the index restarts, lets only searches through, and repeats an empty name search for the middle of words. |
 | Elasticsearch | Holds the index: names, paths, sizes, dates, types, tags and, if you want, texts. |
 | Indexer | [fs2es-indexer](https://github.com/Ellerhold/fs2es-indexer) at a pinned commit plus the patches in `indexer/patches`. Scans the shares, then follows every change. SSD and hard disk pools each get their own. |
 | `finder-search` | The installer and health check. Uses only TrueNAS's own API (`midclt`) and Python's standard library. |
@@ -169,7 +170,7 @@ After a TrueNAS update, run `doctor`. Coming from 0.1: tags, contents and creati
 
 ## Development
 
-`tests/setup_test.py` and `tests/cutover_test.py` run anywhere. `tests/live_updates_test.py` needs Linux, root and Docker; with `--samba-image` it
+`tests/setup_test.py`, `tests/gateway_test.py` and `tests/cutover_test.py` run anywhere. `tests/live_updates_test.py` needs Linux, root and Docker; with `--samba-image` it
 also asks a real Samba the questions Finder asks. All of them run on every push. `setup --build` builds the image locally.
 
 Reports from other systems are very welcome: open an issue with your TrueNAS version and the output of `doctor`.

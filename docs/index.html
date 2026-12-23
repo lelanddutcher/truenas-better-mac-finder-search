@@ -78,7 +78,9 @@ em.g{font-style:normal;background:linear-gradient(94deg,var(--g1) 5%,var(--g2));
 .walk{color:var(--p-soft);border-top:1px solid var(--p-line);padding-top:16px}
 .track{height:8px;background:var(--p-line);border-radius:4px;overflow:hidden;margin-bottom:12px}
 .track i{display:block;height:100%;width:0;background:#0095d5}
-.note{margin:18px auto 0;font-size:.95rem;color:var(--soft);max-width:54em;text-wrap:balance}
+video{display:block;width:100%;max-width:960px;height:auto;margin:36px auto 0;border-radius:14px;background:var(--night);box-shadow:0 14px 40px rgba(0,40,64,.26)}
+[id]{scroll-margin-top:76px}
+.note{text-align:center;margin:18px auto 0;font-size:.95rem;color:var(--soft);max-width:54em;text-wrap:balance}
 
 section{padding-block:clamp(52px,7vw,88px)}
 .night{background:linear-gradient(170deg,var(--night) 0%,#0a2f45 60%,#0b6592 125%);color:#fff}
@@ -167,6 +169,16 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:10px 40px;justify-content:space-bet
   </div>
   <p class="note">The file names are examples. The times are from one TrueNAS 25.10 system: 0.54 s was measured, and about 18 minutes is an estimate for walking every folder. The second clock is running in real time.</p>
 </div></div>
+
+<div class="band" id="video"><section class="wrap">
+  <h2>See it <em class="g">in Finder</em></h2>
+  <p class="intro">One folder, shared twice, searched for the same word. The search without the index gets a head start.</p>
+  <video controls muted playsinline preload="none" width="1920" height="1080" poster="images/finder-search-demo.jpg" aria-label="Screen recording without sound: Finder lists 11 results with the index, while the same search without it is still loading">
+    <source src="images/finder-search-demo.mp4" type="video/mp4">
+    <a href="images/finder-search-demo.mp4">Watch the video</a>
+  </video>
+  <p class="note">32 seconds, no sound. Recorded on a Linux test server with 400,008 files, not on TrueNAS.</p>
+</section></div>
 
 <div class="night" id="install"><section class="wrap">
   <h2>Three commands to install, one to undo</h2>

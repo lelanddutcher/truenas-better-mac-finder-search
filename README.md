@@ -4,6 +4,15 @@
 
 Fast Finder and Spotlight search on TrueNAS SMB shares, **including encrypted datasets**, with no cloud account.
 
+<a href="https://lelanddutcher.github.io/truenas-better-mac-finder-search/#video">
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/finder-search-loop-still.png">
+  <img src="docs/images/finder-search-loop.webp" width="800" alt="Two Finder windows show the same folder, shared twice from a Linux test server with 400,008 files. The word lisbon is typed first in the window without the index, then in the window with it. The second window lists 11 results while the first is still loading.">
+</picture>
+
+</a>
+
 On a share with 1.37 million files, finding one file by name took **0.54 seconds** with this index. Finder's normal
 method, a walk over every folder, would take **about 18 minutes**.
 

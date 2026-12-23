@@ -1,5 +1,7 @@
 # Better Mac Finder search for TrueNAS SMB shares
 
+**[Project page](https://lelanddutcher.github.io/truenas-better-mac-finder-search/)**
+
 Fast Finder and Spotlight search on TrueNAS SMB shares, **including encrypted datasets**, with no cloud account.
 
 On a share with 1.37 million files, finding one file by name took **0.54 seconds** with this index. Finder's normal

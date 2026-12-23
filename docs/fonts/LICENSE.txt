@@ -1,0 +1,4 @@
+Bricolage Grotesque: Copyright 2022 The Bricolage Grotesque Project Authors (https://github.com/ateliertriay/bricolage)
+Martian Mono: Copyright 2021 The Martian Mono Project Authors (https://github.com/evilmartians/mono)
+
+Both fonts are licensed under the SIL Open Font License, Version 1.1: https://openfontlicense.org

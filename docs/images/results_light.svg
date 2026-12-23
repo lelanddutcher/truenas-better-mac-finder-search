@@ -22,8 +22,8 @@ text{font-kerning:normal;text-rendering:geometricPrecision}
 <text x="60.0" y="350.0" font-family="Inter" font-weight="600" font-size="19" fill="#474c54">Index coverage</text>
 <text x="60.0" y="410.0" font-family="Inter" font-weight="700" font-size="46" fill="#15171a" letter-spacing="-1">100%</text>
 <text x="60.0" y="440.0" font-family="Inter" font-weight="600" font-size="18" fill="#474c54">SSD</text>
-<text x="224.3" y="410.0" font-family="Inter" font-weight="700" font-size="46" fill="#15171a" letter-spacing="-1">99.99%</text>
-<text x="224.3" y="440.0" font-family="Inter" font-weight="600" font-size="18" fill="#474c54">HDD</text>
+<text x="200.3" y="410.0" font-family="Inter" font-weight="700" font-size="46" fill="#15171a" letter-spacing="-1">99.99%</text>
+<text x="200.3" y="440.0" font-family="Inter" font-weight="600" font-size="18" fill="#474c54">HDD</text>
 <text x="60.0" y="480.0" font-family="Inter" font-weight="400" font-size="18" fill="#474c54">HDD: files were changing during the</text>
 <text x="60.0" y="503.0" font-family="Inter" font-weight="400" font-size="18" fill="#474c54">walk</text>
 <rect x="408.0" y="310.0" width="356.0" height="246.0" rx="14" fill="#f4f5f7"/>
@@ -31,12 +31,12 @@ text{font-kerning:normal;text-rendering:geometricPrecision}
 <text x="432.0" y="374.0" font-family="Inter" font-weight="400" font-size="18" fill="#474c54">time until a change shows in search</text>
 <text x="432.0" y="397.0" font-family="Inter" font-weight="400" font-size="18" fill="#474c54">one probe per run, 2 runs</text>
 <text x="432.0" y="442.0" font-family="Inter" font-weight="500" font-size="18" fill="#15171a">create</text>
-<rect x="510.0" y="426.0" width="96.6" height="22.0" rx="4" fill="#b8430e"/>
+<rect x="510.0" y="426.0" width="96.6" height="22.0" rx="4" fill="#007db5"/>
 <text x="616.6" y="443.0" font-family="Inter" font-weight="700" font-size="20" fill="#15171a">3.3–3.4 s</text>
 <text x="432.0" y="482.0" font-family="Inter" font-weight="500" font-size="18" fill="#15171a">rename</text>
-<rect x="510.0" y="466.0" width="130.6" height="22.0" rx="4" fill="#b8430e"/>
+<rect x="510.0" y="466.0" width="130.6" height="22.0" rx="4" fill="#007db5"/>
 <text x="650.6" y="483.0" font-family="Inter" font-weight="700" font-size="20" fill="#15171a">4.4–4.6 s</text>
 <text x="432.0" y="522.0" font-family="Inter" font-weight="500" font-size="18" fill="#15171a">delete</text>
-<rect x="510.0" y="506.0" width="31.2" height="22.0" rx="4" fill="#b8430e"/>
+<rect x="510.0" y="506.0" width="31.2" height="22.0" rx="4" fill="#007db5"/>
 <text x="551.2" y="523.0" font-family="Inter" font-weight="700" font-size="20" fill="#15171a">1.1 s</text>
 </svg>

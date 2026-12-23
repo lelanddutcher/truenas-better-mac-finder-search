@@ -11,8 +11,8 @@ text{font-kerning:normal;text-rendering:geometricPrecision}
 <path d="M36.0 100.0 L82.0 100.0" fill="none" stroke="#eef0f3" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
 <path d="M72.3 105.3 L82.0 100.0 L72.3 94.7 Z" fill="#eef0f3" stroke="#eef0f3" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
 <text x="94.0" y="106.0" font-family="Inter" font-weight="400" font-size="18" fill="#c3c8cf">search query</text>
-<path d="M236.3 100.0 L282.3 100.0" fill="none" stroke="#f28a4c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="7 5"/>
-<path d="M272.6 105.3 L282.3 100.0 L272.6 94.7 Z" fill="#f28a4c" stroke="#f28a4c" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M236.3 100.0 L282.3 100.0" fill="none" stroke="#31beec" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="7 5"/>
+<path d="M272.6 105.3 L282.3 100.0 L272.6 94.7 Z" fill="#31beec" stroke="#31beec" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
 <text x="294.3" y="106.0" font-family="Inter" font-weight="400" font-size="18" fill="#c3c8cf">indexing (files into the index)</text>
 <rect x="236.0" y="138.0" width="528.0" height="506.0" rx="16" fill="none" stroke="#a4aab3" stroke-width="1.2"/>
 <text x="254.0" y="160.0" font-family="Inter" font-weight="600" font-size="17" fill="#c3c8cf">TrueNAS server</text>
@@ -36,8 +36,8 @@ text{font-kerning:normal;text-rendering:geometricPrecision}
 <text x="231.0" y="212.0" font-family="Plex Mono" font-weight="600" font-size="18" fill="#c3c8cf" text-anchor="middle">SMB</text>
 <path d="M466.0 224.0 L502.0 224.0" fill="none" stroke="#eef0f3" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
 <path d="M492.3 229.3 L502.0 224.0 L492.3 218.7 Z" fill="#eef0f3" stroke="#eef0f3" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M624.0 332.0 L624.0 282.0" fill="none" stroke="#f28a4c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="7 5"/>
-<path d="M629.3 291.7 L624.0 282.0 L618.7 291.7 Z" fill="#f28a4c" stroke="#f28a4c" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M624.0 520.0 L624.0 470.0" fill="none" stroke="#f28a4c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="7 5"/>
-<path d="M629.3 479.7 L624.0 470.0 L618.7 479.7 Z" fill="#f28a4c" stroke="#f28a4c" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M624.0 332.0 L624.0 282.0" fill="none" stroke="#31beec" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="7 5"/>
+<path d="M629.3 291.7 L624.0 282.0 L618.7 291.7 Z" fill="#31beec" stroke="#31beec" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M624.0 520.0 L624.0 470.0" fill="none" stroke="#31beec" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="7 5"/>
+<path d="M629.3 479.7 L624.0 470.0 L618.7 479.7 Z" fill="#31beec" stroke="#31beec" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

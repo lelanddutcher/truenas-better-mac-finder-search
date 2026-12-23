@@ -1,4 +1,3 @@
-Platter, PlatterTracks, PlatterHead: Copyright 2026 Leland Dutcher. Drawn by tools/make_platter_font.py in this repository.
 Ronzino: Copyright 2023, Collletttivo (https://www.collletttivo.it/)
 Sligoil: Copyright 2025, Ariel Martin Perez, with Reserved Font Name Sligoil (https://velvetyne.fr/fonts/sligoil/)
 

@@ -16,7 +16,7 @@ text{font-kerning:normal;text-rendering:geometricPrecision}
 <rect x="36.0" y="166.0" width="728.0" height="30.0" rx="4" fill="#646a74"/>
 <text x="36.0" y="244.0" font-family="Inter" font-weight="600" font-size="19" fill="#eef0f3">Indexed search, this project</text>
 <text x="764.0" y="246.0" font-family="Inter" font-weight="700" font-size="26" fill="#eef0f3" text-anchor="end">0.54 s</text>
-<circle cx="44.0" cy="273.0" r="8" fill="#f28a4c"/>
+<circle cx="44.0" cy="273.0" r="8" fill="#31beec"/>
 <text x="62.0" y="279.0" font-family="Inter" font-weight="400" font-size="18" fill="#c3c8cf">at this scale, the bar is under 1 pixel long</text>
 <path d="M44 283 L37 335" fill="none" stroke="#a4aab3" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="3 4"/>
 <path d="M44 283 L763 335" fill="none" stroke="#a4aab3" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="3 4"/>
@@ -24,7 +24,7 @@ text{font-kerning:normal;text-rendering:geometricPrecision}
 <text x="56.0" y="371.0" font-family="Inter" font-weight="600" font-size="19" fill="#eef0f3">The first second, magnified</text>
 <rect x="56.0" y="395.0" width="688.0" height="26.0" rx="0" fill="#646a74"/>
 <text x="68.0" y="414.0" font-family="Inter" font-weight="600" font-size="17" fill="#eef0f3">brute force: still walking →</text>
-<rect x="56.0" y="435.0" width="371.5" height="26.0" rx="4" fill="#f28a4c"/>
+<rect x="56.0" y="435.0" width="371.5" height="26.0" rx="4" fill="#31beec"/>
 <text x="439.5" y="454.0" font-family="Inter" font-weight="600" font-size="18" fill="#eef0f3">indexed: found at 0.54 s</text>
 <rect x="56.0" y="483.0" width="688.0" height="1.0" rx="0" fill="#a4aab3"/>
 <rect x="55.5" y="478.0" width="1.0" height="10.0" rx="0" fill="#a4aab3"/>

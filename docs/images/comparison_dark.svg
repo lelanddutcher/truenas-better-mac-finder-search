@@ -7,8 +7,8 @@ text{font-kerning:normal;text-rendering:geometricPrecision}
 </style>
 <rect x="1" y="1" width="798" height="883" rx="20" fill="#15171b" stroke="#2e323a" stroke-width="1.5"/>
 <text x="36.0" y="62.0" font-family="Inter" font-weight="600" font-size="30" fill="#eef0f3" letter-spacing="-0.5">Finder search on a TrueNAS share</text>
-<rect x="588.7" y="104.0" width="175.3" height="711.0" rx="12" fill="#221e1b"/>
-<rect x="588.7" y="104.0" width="175.3" height="5.0" rx="2.5" fill="#f28a4c"/>
+<rect x="588.7" y="104.0" width="175.3" height="711.0" rx="12" fill="#12232d"/>
+<rect x="588.7" y="104.0" width="175.3" height="5.0" rx="2.5" fill="#31beec"/>
 <text x="242.0" y="142.0" font-family="Inter" font-weight="600" font-size="21" fill="#eef0f3">Brute force</text>
 <text x="242.0" y="168.0" font-family="Inter" font-weight="400" font-size="18" fill="#c3c8cf">stock</text>
 <text x="421.3" y="142.0" font-family="Inter" font-weight="600" font-size="21" fill="#eef0f3">TrueSearch</text>

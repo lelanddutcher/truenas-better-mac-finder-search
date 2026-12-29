@@ -19,6 +19,9 @@ for query, want in (
     ok = got == want
     failed += not ok
     print('PASS' if ok else 'FAIL', query, '' if ok else f'-> {got}')
+asked = json.loads(gateway.folders_first(b'{"query":{"match_all":{}},"size":50}'))
+failed += asked['sort'] != gateway.ORDER or asked['size'] != 50 or gateway.folders_first(b'{"sort": ["x"]}') != b'{"sort": ["x"]}'
+failed += any(gateway.folders_first(body) != body for body in (b'', b'no json', b'[]'))
 for body in (b'', b'no json', b'[]', b'{"query":{"match_all":{}}}'):
     failed += gateway.middle_of_word(body) is not None or gateway.is_empty(body)
 sys.exit(1 if failed else 0)

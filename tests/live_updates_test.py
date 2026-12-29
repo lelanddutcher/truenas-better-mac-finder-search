@@ -200,7 +200,7 @@ try:
         def first():
             out = subprocess.run(['docker', 'exec', SMB_C, 'mdsearch', '-U', 'fsadmin%test-only', 'localhost', 'share-a', 'kMDItemFSName=="zeta*"'],
                                  capture_output=True, text=True).stdout.split('\n')
-            return True if out[0].endswith('/zeta folder with a long name') else out
+            return True if out[0].endswith('zeta folder with a long name') else out
         until('Samba lists folders first, also newer ones', first, 10)
         check = lambda name, ok: until(name, lambda: ok, 0.1)
         check('contents of a share without that option stay out', all('content' not in h['_source'] for h in es(

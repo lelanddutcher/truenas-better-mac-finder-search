@@ -194,6 +194,14 @@ try:
                 ('created between two dates', 'InRange(kMDItemFSCreationDate,$time.iso(2009-12-01T00:00:00Z),$time.iso(2010-02-01T00:00:00Z))', ['tagged.txt']),
                 ('words inside PDF, Word and text files', 'kMDItemTextContent=="lighthouse*"', ['brief.docx', 'contract.pdf', 'notes.md'])):
             until('Samba answers: ' + name, lambda: True if finder(query) == want else finder(query), 10)
+        # The order must also hold for a folder that is newer than the files (another segment of the index)
+        write(A + '/zeta one.txt'); until('older file for the order test', same)
+        time.sleep(2); os.makedirs(A + '/zeta folder with a long name'); until('newer folder for the order test', same)
+        def first():
+            out = subprocess.run(['docker', 'exec', SMB_C, 'mdsearch', '-U', 'fsadmin%test-only', 'localhost', 'share-a', 'kMDItemFSName=="zeta*"'],
+                                 capture_output=True, text=True).stdout.split('\n')
+            return True if out[0].endswith('/zeta folder with a long name') else out
+        until('Samba lists folders first, also newer ones', first, 10)
         check = lambda name, ok: until(name, lambda: ok, 0.1)
         check('contents of a share without that option stay out', all('content' not in h['_source'] for h in es(
             '/files-test/_search', {'query': {'prefix': {'path.real': B}}})['hits']['hits']))

@@ -7,6 +7,8 @@ Elasticsearch restarts: Samba's connections stay open, and a search waits until 
 
 It also lets only searches through, so programs on the NAS cannot change the index over this address.
 
+It asks for folders first, then short names: the order inside the index holds only within each of its segments.
+
 And when a name search finds nothing, it asks once more for the same letters in the middle of a name.
 """
 import asyncio, json, os, re, sys, time
@@ -18,6 +20,19 @@ MAX_BODY = 1024 * 1024
 ALLOWED = re.compile(r'^(GET|POST) /[A-Za-z0-9*_,.-]+/_search(\?[^ ]*)?$')
 # "ikto*" or "file.filename:ikto*" in Samba's query; not text contents, kinds ("video\/*") or other fields
 NAME_START = re.compile(r'(^|(?<![:\\])\(|(?<!\\)\s)(?:file\.filename:)?((?:[^\s\\"(){}\[\]:*?/]|\\[^/]){3,}\*)(?=$|[\s)])')
+
+ORDER = ['_score', {'file.is_dir': {'order': 'desc', 'unmapped_type': 'boolean'}},
+         {'file.name_len': {'order': 'asc', 'unmapped_type': 'integer'}}, {'path.depth': {'order': 'asc', 'unmapped_type': 'integer'}}]
+
+
+def folders_first(body):
+    """The same search with a stated order, unless it has one"""
+    try:
+        request = json.loads(body)
+        request.setdefault('sort', ORDER)
+        return json.dumps(request).encode()
+    except (ValueError, AttributeError):
+        return body
 
 
 def middle_of_word(body):
@@ -95,6 +110,7 @@ async def serve(reader, writer):
             if len(body) > MAX_BODY or not ALLOWED.match(target):
                 status, kind, answer = 403, 'application/json', b'{"error":"only searches are allowed here"}'
             else:
+                body = folders_first(body)
                 status, kind, answer = await ask(target, body)
                 if status == 200 and is_empty(answer):
                     wider = middle_of_word(body)

@@ -17,7 +17,7 @@ VERSION = open(os.path.join(HERE, 'indexer/VERSION')).read().strip()
 IMAGE = 'ghcr.io/lelanddutcher/finder-search-indexer'
 ES_IMAGE = 'elasticsearch:9.4.10'
 # The gateway keeps Samba's connections open while the app updates, so it changes only when this number does
-GATEWAY_VERSION = '0.3.0'
+GATEWAY_VERSION = '0.3.1'
 ES = 'http://127.0.0.1:9210'
 POINTER = '/root/.finder-search-home'      # remembers HOME between runs
 CONFIG_FILES = ('es-index-settings.json', 'es-index-mapping.json', 'elasticsearch_mappings.json')
